@@ -11,7 +11,7 @@
     style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com;
     font-src https://fonts.gstatic.com;
     img-src 'self' data: https:;
-    connect-src 'self' https://*.supabase.co https://nominatim.openstreetmap.org https://en.wikivoyage.org https://open.er-api.com;
+    connect-src 'self' https://*.supabase.co https://nominatim.openstreetmap.org https://en.wikivoyage.org https://open.er-api.com https://script.google.com https://script.googleusercontent.com;
     object-src 'none'; base-uri 'self'; form-action 'self'" />
   <!-- Never tell other sites which page you came from (keeps the family link's secret private). -->
   <meta name="referrer" content="no-referrer" />
@@ -47,6 +47,7 @@
         <div id="more-menu" class="dropdown" role="menu" hidden>
           <button id="btn-settings" role="menuitem">Trip settings</button>
           <button id="btn-crypto" role="menuitem">Encryption · <span id="crypto-status">Off</span></button>
+          <button id="btn-plan-sync" role="menuitem">Drive plan updates</button>
           <button id="btn-changes" role="menuitem">Paste changes</button>
           <button id="btn-install" role="menuitem">Install on your phone</button>
           <button id="btn-export" role="menuitem">Export backup</button>
@@ -407,6 +408,60 @@
       </linearGradient>
     </defs>
   </svg>
+
+  <dialog id="plan-sync-dialog">
+    <form id="plan-sync-form" method="dialog" autocomplete="off">
+      <h2>Drive plan updates</h2>
+      <input type="hidden" name="key" />
+      <div id="plan-sync-off" class="stack">
+        <p class="muted">Connect the plan file in your Google Drive. When it changes, the app shows you what changed and asks before updating your stops. Bookings, budget and to-dos are never touched.</p>
+        <p class="muted small-print">How it works: a small script in your own Google account reads the newest plan file in one folder and gives the app a private link to it. Anyone with that link could read your itinerary (like the family link), never your bookings or budget. Easiest on a computer.</p>
+        <ol class="plan-steps">
+          <li><label>Link to the Drive folder with your plan file
+            <input name="folder" placeholder="https://drive.google.com/drive/folders/…" /></label>
+            <label><span>File name starts with <span class="muted">(optional)</span></span>
+            <input name="prefix" placeholder="e.g. my-trip-plan" /></label></li>
+          <li>Go to <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener noreferrer">script.google.com</a> (signed in with the Google account that owns the folder) to start a new project. Delete the code that's there, then paste:
+            <button type="button" id="btn-plan-copy-script" class="small">Copy the script</button></li>
+          <li>Click the gear (<strong>Project Settings</strong>), tick <strong>Show "appsscript.json"</strong>, go back to the code, open <strong>appsscript.json</strong>, replace everything in it with:
+            <button type="button" id="btn-plan-copy-manifest" class="small">Copy the settings</button>
+            then click <strong>Save</strong>.</li>
+          <li>Click <strong>Deploy → New deployment</strong>, choose type <strong>Web app</strong>, set <strong>Who has access</strong> to <strong>Anyone</strong>, then <strong>Deploy</strong>. Allow access when Google asks (if it says the app isn't verified: <strong>Advanced → Go to … (unsafe)</strong>; it's your own script).</li>
+          <li><label><span>Paste the <strong>Web app URL</strong> here</span>
+            <input name="url" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec" /></label></li>
+        </ol>
+        <menu>
+          <button type="button" id="btn-plan-connect" class="primary">Connect</button>
+          <span class="spacer"></span>
+          <button type="button" id="btn-plan-close">Close</button>
+        </menu>
+      </div>
+      <div id="plan-sync-on" class="stack" hidden>
+        <p>Connected. The app checks your Drive plan when it opens and asks before updating your stops.</p>
+        <menu>
+          <button type="button" id="btn-plan-check">Check now</button>
+          <button type="button" id="btn-plan-disconnect" class="danger">Disconnect</button>
+          <span class="spacer"></span>
+          <button type="button" id="btn-plan-close2" class="primary">Done</button>
+        </menu>
+      </div>
+      <p id="plan-sync-status" class="muted"></p>
+      <p id="plan-sync-error" class="error"></p>
+    </form>
+  </dialog>
+
+  <dialog id="plan-update-dialog">
+    <form method="dialog">
+      <h2>Your plan changed</h2>
+      <p id="plan-update-when" class="muted"></p>
+      <ul id="plan-update-list" class="plan-update-list"></ul>
+      <p class="muted small-print">Only your stops and dates change. Bookings, budget and to-dos stay as they are.</p>
+      <menu>
+        <button type="button" id="btn-plan-update" class="primary">Update my trip</button>
+        <button type="button" id="btn-plan-later">Not now</button>
+      </menu>
+    </form>
+  </dialog>
 
   <dialog id="changes-dialog">
     <form method="dialog">

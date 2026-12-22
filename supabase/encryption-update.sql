@@ -17,7 +17,7 @@ language sql stable security definer set search_path = public as $$
   select case
     when share_data is not null then share_data
     when data ? 'enc' then null
-    else (data - 'todos' - 'todoState' - 'profile' - 'wishlist' - 'money' - 'asiaPlan')
+    else (data - 'todos' - 'todoState' - 'profile' - 'wishlist' - 'money' - 'asiaPlan' - 'planSync')
       || jsonb_build_object('bookings', coalesce((
            select jsonb_agg(b - 'confirmation' - 'link' - 'notes')
            from jsonb_array_elements(coalesce(data -> 'bookings', '[]'::jsonb)) as b

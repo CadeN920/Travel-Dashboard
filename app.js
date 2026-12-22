@@ -96,6 +96,7 @@ function defaultState() {
     wishlist: [],
     money: { budget: null, expenses: [], extras: [] },
     asiaPlan: null,
+    planSync: null,
   };
 }
 
@@ -161,6 +162,10 @@ function migrate(data) {
       id: str(x.id) || uid(), name: str(x.name).slice(0, 80) || 'Cost', usd: Math.max(0, num(x.usd)),
     })),
   };
+  // Plan file in Google Drive that the app checks for itinerary updates.
+  const ps = data.planSync;
+  data.planSync = ps && typeof ps === 'object' && /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(str(ps.url)) && /^[\w-]{20,80}$/.test(str(ps.key))
+    ? { url: str(ps.url), key: str(ps.key), seen: str(ps.seen).slice(0, 40) } : null;
   // Asia leg planner draft.
   const ap = data.asiaPlan;
   data.asiaPlan = ap && typeof ap === 'object' && Array.isArray(ap.stops) ? {
@@ -228,7 +233,7 @@ const sealTrip = (obj) => sealWith(vault.key, obj, { kdf: 'PBKDF2-SHA256', iter:
 // The family link's snapshot: no booking codes, links or notes, no to-dos,
 // profile, wishlist or the snapshot key itself.
 function familySnapshot(s) {
-  const { todos, todoState, profile, wishlist, shareKey, money, asiaPlan, ...rest } = s;
+  const { todos, todoState, profile, wishlist, shareKey, money, asiaPlan, planSync, ...rest } = s;
   return { ...rest, bookings: (s.bookings || []).map(({ confirmation, link, notes, ...b }) => b) };
 }
 const newShareKey = () => toB64url(crypto.getRandomValues(new Uint8Array(32)));
@@ -3228,6 +3233,8 @@ async function unlockWith(key, remember) {
   closeLockScreen();
   render(true);
   if (user) reconcile();
+  planCheckedAt = 0;
+  setTimeout(() => checkPlanSync(), 1500); // after the cloud copy has been checked
 }
 
 lockForm.addEventListener('submit', async (e) => {
@@ -3444,7 +3451,10 @@ render(true);
 (async () => {
   if (vault.box) await autoUnlock(); // encrypted trip on this device
   if (readOnly) startViewOnly();
-  else startSync();
+  else {
+    await startSync();
+    checkPlanSync();
+  }
 })();
 
 // ---------- works offline: installable app ----------
@@ -3645,4 +3655,178 @@ $('#btn-changes-apply').addEventListener('click', () => {
   save();
   render(true);
   changesDialog.close();
+});
+
+// ---------- Drive plan: update the itinerary when the plan file changes ----------
+//
+// A small Google Apps Script (made in the Connect dialog, run in your own
+// Google account) reads the newest plan file in one Drive folder and serves it
+// at a private address. The app checks that address when it opens; if the
+// plan changed it shows what changed and asks before updating. The address
+// and its key are kept in your trip (encrypted when encryption is on) and are
+// never part of the family link.
+
+const PLAN_CHECK_MINUTES = 15;
+let planCheckedAt = 0;
+let planOffer = null; // { data, modified, name }
+
+function planScript(key, folderId, prefix) {
+  return `// Wanderlog: lets your Wanderlog app read your newest plan file.
+// It only reads one folder and only answers when the app sends this key.
+const KEY = ${JSON.stringify(key)};
+const FOLDER_ID = ${JSON.stringify(folderId)};
+const NAME_STARTS_WITH = ${JSON.stringify(prefix)};
+
+function doGet(e) {
+  if (!e || !e.parameter || e.parameter.key !== KEY) return send({ ok: false, error: 'wrong key' });
+  let newest = null;
+  const files = DriveApp.getFolderById(FOLDER_ID).getFiles();
+  while (files.hasNext()) {
+    const f = files.next();
+    const name = f.getName();
+    if (!/\\.json$/i.test(name) || name.indexOf(NAME_STARTS_WITH) !== 0) continue;
+    if (!newest || f.getLastUpdated() > newest.getLastUpdated()) newest = f;
+  }
+  if (!newest) return send({ ok: false, error: 'no plan file found in the folder' });
+  let plan;
+  try { plan = JSON.parse(newest.getBlob().getDataAsString()); } catch (err) {
+    return send({ ok: false, error: newest.getName() + ' is not valid JSON' });
+  }
+  return send({ ok: true, name: newest.getName(), modified: newest.getLastUpdated().toISOString(), trip: plan.trip, stops: plan.stops });
+}
+
+function send(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+`;
+}
+const PLAN_MANIFEST = `{
+  "timeZone": "America/Denver",
+  "runtimeVersion": "V8",
+  "oauthScopes": ["https://www.googleapis.com/auth/drive.readonly"],
+  "webapp": { "executeAs": "USER_DEPLOYING", "access": "ANYONE_ANONYMOUS" }
+}
+`;
+
+async function fetchPlan(url, key) {
+  const res = await fetch(`${url}?key=${encodeURIComponent(key)}`, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+  const data = await res.json();
+  if (!data || data.ok !== true) throw new Error(data?.error ? `Drive says: ${data.error}` : 'No answer from your Drive script.');
+  if (!data.trip || !Array.isArray(data.stops)) throw new Error(`${data.name || 'The plan file'} has no "trip" and "stops".`);
+  return data;
+}
+
+async function checkPlanSync({ manual = false } = {}) {
+  const sync = state.planSync;
+  if (readOnly || isLocked() || !sync || !navigator.onLine) return;
+  if (!manual && Date.now() - planCheckedAt < PLAN_CHECK_MINUTES * 60e3) return;
+  planCheckedAt = Date.now();
+  try {
+    const plan = await fetchPlan(sync.url, sync.key);
+    if (!manual && plan.modified === sync.seen) return;
+    const { draft, lines } = planChanges({ 'wanderlog-changes': 1, itinerary: { trip: plan.trip, stops: plan.stops } });
+    const changes = lines.filter((l) => !/^(Skipped|Already)/.test(l));
+    if (!changes.length) {
+      if (sync.seen !== plan.modified) { state.planSync.seen = plan.modified; save(); }
+      if (manual) showPlanStatus(`Up to date with ${plan.name}.`);
+      return;
+    }
+    planOffer = { draft, modified: plan.modified };
+    $('#plan-update-when').textContent = `${plan.name} · changed ${new Date(plan.modified).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`;
+    $('#plan-update-list').innerHTML = changes.map((l) => `<li>${escapeHTML(l)}</li>`).join('');
+    $('#plan-sync-dialog').open && $('#plan-sync-dialog').close();
+    $('#plan-update-dialog').showModal();
+  } catch (err) {
+    if (manual) showPlanStatus(err.message || "Couldn't reach your Drive script.", true);
+  }
+}
+const showPlanStatus = (text, bad = false) => {
+  const el = $('#plan-sync-status');
+  el.textContent = text;
+  el.classList.toggle('error', bad);
+};
+
+$('#btn-plan-update').addEventListener('click', () => {
+  if (!planOffer) return;
+  const seen = planOffer.modified;
+  state = planOffer.draft;
+  state.planSync = { ...state.planSync, seen };
+  planOffer = null;
+  save();
+  render(true);
+  $('#plan-update-dialog').close();
+});
+$('#btn-plan-later').addEventListener('click', () => { planOffer = null; $('#plan-update-dialog').close(); });
+
+// Check again when coming back to the app.
+const planRefresh = () => { if (!document.hidden) checkPlanSync(); };
+window.addEventListener('focus', planRefresh);
+document.addEventListener('visibilitychange', planRefresh);
+
+// Connect dialog
+const planDialog = $('#plan-sync-dialog');
+const newPlanKey = () => toB64url(crypto.getRandomValues(new Uint8Array(24)));
+function folderIdFrom(text) {
+  const t = text.trim();
+  return t.match(/folders\/([\w-]{10,})/)?.[1] ?? (/^[\w-]{10,}$/.test(t) ? t : '');
+}
+function renderPlanDialog() {
+  const sync = state.planSync;
+  $('#plan-sync-off').hidden = !!sync;
+  $('#plan-sync-on').hidden = !sync;
+  showPlanStatus('');
+  showError('#plan-sync-error', '');
+}
+$('#btn-plan-sync').addEventListener('click', () => {
+  setMenu(false);
+  const f = $('#plan-sync-form').elements;
+  if (!f.key.value) f.key.value = newPlanKey();
+  renderPlanDialog();
+  planDialog.showModal();
+});
+$('#btn-plan-close').addEventListener('click', () => planDialog.close());
+$('#btn-plan-close2').addEventListener('click', () => planDialog.close());
+$('#btn-plan-copy-script').addEventListener('click', async (e) => {
+  const f = $('#plan-sync-form').elements;
+  const folderId = folderIdFrom(f.folder.value);
+  if (!folderId) return showError('#plan-sync-error', 'Paste the link to your Drive folder first (open the folder in Drive and copy the address).');
+  showError('#plan-sync-error', '');
+  await navigator.clipboard.writeText(planScript(f.key.value, folderId, f.prefix.value.trim()));
+  e.target.textContent = 'Copied ✓';
+  setTimeout(() => { e.target.textContent = 'Copy the script'; }, 2000);
+});
+$('#btn-plan-copy-manifest').addEventListener('click', async (e) => {
+  await navigator.clipboard.writeText(PLAN_MANIFEST);
+  e.target.textContent = 'Copied ✓';
+  setTimeout(() => { e.target.textContent = 'Copy the settings'; }, 2000);
+});
+$('#btn-plan-connect').addEventListener('click', async (e) => {
+  const f = $('#plan-sync-form').elements;
+  const url = f.url.value.trim();
+  showError('#plan-sync-error', '');
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) {
+    return showError('#plan-sync-error', 'Paste the Web app URL from the Deploy step. It starts with https://script.google.com/macros/s/ and ends with /exec.');
+  }
+  e.target.disabled = true;
+  e.target.textContent = 'Checking…';
+  try {
+    const plan = await fetchPlan(url, f.key.value);
+    state.planSync = { url, key: f.key.value, seen: '' };
+    save();
+    renderPlanDialog();
+    showPlanStatus(`Connected: found ${plan.name} (${plan.stops.length} stops).`);
+    checkPlanSync({ manual: true });
+  } catch (err) {
+    showError('#plan-sync-error', `${err.message || "Couldn't reach it."} Check that the deployment's access is "Anyone" and that you pasted the newest Web app URL.`);
+  }
+  e.target.disabled = false;
+  e.target.textContent = 'Connect';
+});
+$('#btn-plan-check').addEventListener('click', () => checkPlanSync({ manual: true }));
+$('#btn-plan-disconnect').addEventListener('click', () => {
+  if (!confirm('Stop checking your Drive plan? You can also delete the script in Google Apps Script so the link stops working.')) return;
+  state.planSync = null;
+  save();
+  $('#plan-sync-form').elements.key.value = newPlanKey();
+  renderPlanDialog();
 });
