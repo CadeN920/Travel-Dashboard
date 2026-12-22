@@ -8,7 +8,7 @@
 //   goes straight to the network. Your trip data is never stored here; it
 //   lives in the browser's own storage (encrypted if you turned that on).
 
-const SHELL_CACHE = 'wanderlog-shell-v1';
+const SHELL_CACHE = 'wanderlog-shell-v2';
 const LIB_CACHE = 'wanderlog-libs-v1';
 const TILE_CACHE = 'wanderlog-tiles-v1';
 const MAX_TILES = 600;
@@ -24,7 +24,7 @@ const LIBS = [
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const shell = await caches.open(SHELL_CACHE);
-    await shell.addAll(SHELL);
+    await shell.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' }))); // skip the browser's HTTP cache
     const libs = await caches.open(LIB_CACHE);
     await Promise.all(LIBS.map(async (url) => {
       if (await libs.match(url)) return;
@@ -64,7 +64,9 @@ self.addEventListener('fetch', (event) => {
 async function networkFirst(req) {
   const cache = await caches.open(SHELL_CACHE);
   try {
-    const res = await fetch(req);
+    // Ask the server whether the file changed instead of trusting the browser's
+    // HTTP cache (GitHub Pages caches for 10 minutes), so updates show up at once.
+    const res = await fetch(req.mode === 'navigate' ? new Request(req.url, { cache: 'no-cache' }) : new Request(req, { cache: 'no-cache' }));
     // Save a fresh copy of the app's files (not other pages' query strings).
     if (res.ok && res.type === 'basic') await cache.put(req.mode === 'navigate' ? 'index.html' : req, res.clone());
     return res;
