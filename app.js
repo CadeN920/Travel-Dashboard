@@ -2008,7 +2008,7 @@ function parseListings(text, source) {
     const name = cleanWiki(p.name);
     if (!LISTING_TYPES.includes(type) || !name) continue;
     out.push({
-      type, name, source,
+      type, name, source, origin: 'Wikivoyage',
       section: heading,
       content: cleanWiki(p.content || p.description),
       alt: cleanWiki(p.alt),
@@ -2026,15 +2026,16 @@ function parseListings(text, source) {
 // Load a city's listings (and its district pages, for big cities that
 // split their listings by neighborhood). Cached in this browser for a week.
 async function loadGuide(place) {
-  const key = `wv:${place.toLowerCase()}`;
+  const key = `wv2:${place.toLowerCase()}`;
   try {
     const cached = JSON.parse(localStorage.getItem(key) || 'null');
     if (cached && Date.now() - cached.at < WV_CACHE_DAYS * 86400000) return cached;
   } catch { /* no cache */ }
 
   const [page] = await wvFetch([place]);
-  if (!page) return { title: place, listings: [], missing: true };
+  if (!page) return { title: place, listings: [], goNext: [], missing: true };
   let listings = parseListings(page.text, page.title);
+  const goNext = parseGoNext(page.text);
   const core = listings.filter((l) => l.type !== 'buy').length;
   const escaped = page.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const districts = [...new Set([...page.text.matchAll(new RegExp(`\\[\\[(${escaped}/[^\\]|#]+)`, 'g'))]
@@ -2051,7 +2052,7 @@ async function loadGuide(place) {
     seen.add(k);
     return true;
   });
-  const result = { at: Date.now(), title: page.title, listings };
+  const result = { at: Date.now(), title: page.title, listings, goNext };
   try { localStorage.setItem(key, JSON.stringify(result)); } catch { /* storage full: skip cache */ }
   return result;
 }
@@ -2161,6 +2162,9 @@ function renderDiscover() {
     return;
   }
   if (document.activeElement !== $('#discover-place')) $('#discover-place').value = discover.place || guidePlaceFor(stop);
+  renderWhileThere(stop);
+  renderGoNext();
+  $('#discover-ask').href = askClaudeUrl(stop);
   $('#discover-profile-hint').hidden = profileAnswered() > 0;
 
   // Wishlist for this stop
@@ -2202,17 +2206,19 @@ function renderDiscover() {
     status.textContent = `Finding things to do in ${discover.place}…`;
     return;
   }
-  if (discover.error) {
+  const all = combinedListings();
+  if (discover.error && !all.length) {
     status.hidden = false;
     status.textContent = discover.error;
     return;
   }
-  const ranked = discover.listings
+  const ranked = all
     .filter((l) => discover.cat === 'all' || l.type === discover.cat)
-    .map((l) => ({ l, ...scoreListing(l, state.profile) }))
+    .map((l) => rankListing(l))
     .sort((a, b) => b.score - a.score);
-  status.hidden = ranked.length > 0;
+  status.hidden = ranked.length > 0 && !discover.error;
   if (!ranked.length) status.textContent = 'Nothing listed in this category. Try another one.';
+  else if (discover.error) status.textContent = `${discover.error} Showing places from OpenStreetMap and Wikipedia instead.`;
 
   ranked.slice(0, discover.shown).forEach(({ l, reasons }) => {
     const saved = isSaved(stop.id, l.name);
@@ -2223,7 +2229,8 @@ function renderDiscover() {
     li.innerHTML = `
       <div class="rec-main">
         <div class="rec-top"><span class="rec-type">${TYPE_LABEL[l.type]}</span>
-          ${reasons.length ? `<span class="match">✓ ${escapeHTML(reasons.slice(0, 2).join(' · '))}</span>` : ''}</div>
+          ${reasons.length ? `<span class="match">✓ ${escapeHTML(reasons.slice(0, 2).join(' · '))}</span>` : ''}
+          <span class="rec-src" title="Where this suggestion comes from">${escapeHTML((l.origins || ['Wikivoyage']).join(' · '))}</span></div>
         <div class="rec-title">${escapeHTML(l.name)}</div>
         ${l.content ? `<p class="rec-text">${escapeHTML(l.content)}</p>` : ''}
         ${meta ? `<div class="rec-meta">${meta}</div>` : ''}
@@ -2242,13 +2249,15 @@ function renderDiscover() {
 
 async function loadDiscover(place) {
   if (!place) return;
-  Object.assign(discover, { place, loading: true, error: '', listings: [], shown: 20 });
+  Object.assign(discover, { place, loading: true, error: '', listings: [], goNext: [], extra: [], shown: 20 });
   renderDiscover();
+  loadExtras(place); // OpenStreetMap and Wikipedia, alongside the guide
   try {
     const guide = await loadGuide(place);
     if (discover.place !== place) return; // a newer search started meanwhile
     discover.title = guide.title;
     discover.listings = guide.listings;
+    discover.goNext = guide.goNext ?? [];
     if (guide.missing) discover.error = `Wikivoyage doesn't have a guide called "${place}". Try a nearby city's name.`;
     else if (!guide.listings.length) discover.error = `The ${guide.title} guide doesn't list specific places yet. Try a nearby city.`;
   } catch (e) {
@@ -2298,6 +2307,321 @@ $('#discover-more').addEventListener('click', () => {
   discover.shown += 20;
   renderDiscover();
 });
+
+// ---------- Discover: more sources (OpenStreetMap, Wikipedia) ----------
+//
+// Wikivoyage is the main guide. OpenStreetMap (the open, community-built map)
+// and Wikipedia's "nearby" articles add places it misses. Neither sells
+// placement. Places mentioned by more than one source rank higher, and every
+// card says where it came from.
+
+const EXTRA_CACHE_DAYS = 7;
+function cached(key, days) {
+  try {
+    const c = JSON.parse(localStorage.getItem(key) || 'null');
+    return c && Date.now() - c.at < days * 86400000 ? c.data : null;
+  } catch { return null; }
+}
+function remember(key, data) {
+  try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), data })); } catch { /* storage full */ }
+}
+const normName = (n) => str(n).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/^(the|el|la|le|il|los|las)\s+/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+async function placeCoords(place) {
+  const stop = state.stops.find((s) => s.id === discover.stopId);
+  if (stop && (stop.lat || stop.lng) && [guidePlaceFor(stop), stop.name].map((x) => x.toLowerCase()).includes(place.toLowerCase())) {
+    return { lat: stop.lat, lng: stop.lng };
+  }
+  const key = `geo:${place.toLowerCase()}`;
+  const hit = cached(key, 90);
+  if (hit) return hit;
+  const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(place)}`);
+  const [first] = await res.json();
+  if (!first) return null;
+  const c = { lat: Number(first.lat), lng: Number(first.lon) };
+  remember(key, c);
+  return c;
+}
+
+const OSM_TYPES = [
+  [/^(museum|gallery|attraction|viewpoint|artwork)$/, 'tourism', 'see'],
+  [/^(zoo|theme_park|aquarium)$/, 'tourism', 'do'],
+  [/^(castle|monument|ruins|archaeological_site|fort|palace|city_gate|memorial)$/, 'historic', 'see'],
+  [/^(restaurant|cafe|food_court|marketplace)$/, 'amenity', 'eat'],
+  [/^(bar|pub|nightclub|biergarten)$/, 'amenity', 'drink'],
+  [/^(theatre|arts_centre)$/, 'amenity', 'do'],
+  [/^(park|garden|nature_reserve|beach_resort)$/, 'leisure', 'do'],
+];
+const OSM_LABEL = { museum: 'Museum', gallery: 'Gallery', attraction: 'Attraction', viewpoint: 'Viewpoint', artwork: 'Public art',
+  castle: 'Castle', monument: 'Monument', ruins: 'Ruins', archaeological_site: 'Archaeological site', fort: 'Fort', palace: 'Palace',
+  city_gate: 'City gate', memorial: 'Memorial', restaurant: 'Restaurant', cafe: 'Café', food_court: 'Food hall', marketplace: 'Market',
+  bar: 'Bar', pub: 'Pub', nightclub: 'Nightclub', biergarten: 'Beer garden', theatre: 'Theatre', arts_centre: 'Arts centre',
+  park: 'Park', garden: 'Garden', nature_reserve: 'Nature reserve', zoo: 'Zoo', theme_park: 'Theme park', aquarium: 'Aquarium', beach_resort: 'Beach' };
+
+async function loadOsm({ lat, lng }) {
+  const key = `osm:${lat.toFixed(3)},${lng.toFixed(3)}`;
+  const hit = cached(key, EXTRA_CACHE_DAYS);
+  if (hit) return hit;
+  const at = `(around:2500,${lat},${lng})`;
+  const q = `[out:json][timeout:20];(
+    nwr${at}["name"]["tourism"~"^(museum|gallery|attraction|viewpoint|zoo|theme_park|aquarium)$"];
+    nwr${at}["name"]["historic"~"^(castle|monument|ruins|archaeological_site|fort|palace|city_gate)$"];
+    nwr${at}["name"]["amenity"~"^(restaurant|cafe|bar|pub|nightclub|biergarten|food_court|marketplace|theatre|arts_centre)$"][!"brand"];
+    nwr${at}["name"]["leisure"~"^(park|garden|nature_reserve)$"]["wikidata"];
+  );out center tags 400;`;
+  const res = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: new URLSearchParams({ data: q }) });
+  if (!res.ok) throw new Error(`OpenStreetMap responded ${res.status}`);
+  const data = await res.json();
+  const list = [];
+  (data.elements || []).forEach((el) => {
+    const t = el.tags || {};
+    const match = OSM_TYPES.find(([re, k]) => re.test(t[k] || ''));
+    if (!match || !t.name) return;
+    const [, k, type] = match;
+    const kind = t[k];
+    const notable = !!(t.wikidata || t.wikipedia);
+    // Plain restaurants and bars are everywhere; keep the ones with real details.
+    if ((type === 'eat' || type === 'drink') && !notable && !(t.website && (t.opening_hours || t.cuisine))) return;
+    const cuisine = str(t.cuisine).split(';').map((c) => c.replace(/_/g, ' ')).filter(Boolean).slice(0, 3).join(', ');
+    const wiki = /^en:/.test(t.wikipedia || '') ? `https://en.wikipedia.org/wiki/${encodeURIComponent(t.wikipedia.slice(3).replace(/ /g, '_'))}` : '';
+    list.push({
+      type, name: str(t['name:en'] || t.name).slice(0, 120), origin: 'OpenStreetMap', notable,
+      wikidata: /^Q\d+$/.test(t.wikidata || '') ? t.wikidata : '',
+      section: '', alt: '', address: [t['addr:street'], t['addr:housenumber']].filter(Boolean).join(' '),
+      content: [OSM_LABEL[kind] || '', cuisine && `${cuisine} food`, str(t.description).slice(0, 160)].filter(Boolean).join(' · '),
+      price: '', hours: str(t.opening_hours).slice(0, 80),
+      url: /^https?:\/\//.test(t.website || '') ? t.website : wiki,
+      lat: el.lat ?? el.center?.lat ?? null, lng: el.lon ?? el.center?.lon ?? null,
+    });
+  });
+  const byType = { see: 30, do: 15, eat: 25, drink: 20 };
+  const counts = {};
+  const out = list.sort((a, b) => Number(b.notable) - Number(a.notable))
+    .filter((l) => (counts[l.type] = (counts[l.type] || 0) + 1) <= (byType[l.type] ?? 10));
+  remember(key, out);
+  return out;
+}
+
+// Wikipedia articles near the stop, minus streets, stations, schools and the like.
+const WP_SKIP = /\b(station|metro|railway|airport|school|college|university|hospital|street|road|avenue|square in|district|neighbou?rhood|quarter of|municipality|village|town|city|province|region|electoral|constituency|company|football club|hotel|embassy|office|building in|apartment)\b/i;
+async function loadWikipedia({ lat, lng }) {
+  const key = `wp:${lat.toFixed(3)},${lng.toFixed(3)}`;
+  const hit = cached(key, EXTRA_CACHE_DAYS);
+  if (hit) return hit;
+  const url = 'https://en.wikipedia.org/w/api.php?action=query&generator=geosearch&ggsradius=10000&ggslimit=40' +
+    `&ggscoord=${lat}|${lng}&prop=description|extracts|coordinates|pageprops&ppprop=wikibase_item&exintro=1&explaintext=1&exsentences=2&exlimit=40` +
+    '&format=json&formatversion=2&origin=*';
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Wikipedia responded ${res.status}`);
+  const data = await res.json();
+  const out = (data.query?.pages ?? [])
+    .filter((p) => p.title && !WP_SKIP.test(`${p.description || ''}`) && !WP_SKIP.test(p.title))
+    .map((p) => ({
+      type: /park|garden|beach|mountain|lake|waterfall|zoo|aquarium/i.test(p.description || '') ? 'do' : 'see',
+      name: p.title.slice(0, 120), origin: 'Wikipedia', notable: true,
+      wikidata: /^Q\d+$/.test(p.pageprops?.wikibase_item || '') ? p.pageprops.wikibase_item : '',
+      section: '', alt: '', address: '', price: '', hours: '',
+      content: str(p.extract || p.description).slice(0, 300),
+      url: `https://en.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g, '_'))}`,
+      lat: p.coordinates?.[0]?.lat ?? null, lng: p.coordinates?.[0]?.lon ?? null,
+    }))
+    .slice(0, 25);
+  remember(key, out);
+  return out;
+}
+
+async function loadExtras(place) {
+  try {
+    const coords = await placeCoords(place);
+    if (!coords || discover.place !== place) return;
+    const results = await Promise.allSettled([loadOsm(coords), loadWikipedia(coords)]);
+    if (discover.place !== place) return; // a newer search started meanwhile
+    discover.extra = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+    if (!discover.loading) renderDiscover();
+  } catch (e) {
+    console.warn('Extra sources unavailable', e);
+  }
+}
+
+// One list across sources: the same place found twice becomes one card with
+// both sources, and the guide's description wins.
+function combinedListings() {
+  // Match by name, or by Wikidata id (OpenStreetMap and Wikipedia both have it,
+  // so "Prado Museum" and "Museo del Prado" become one card).
+  const byName = new Map();
+  const byWikidata = new Map();
+  const out = [];
+  [...discover.listings, ...(discover.extra || [])].forEach((l) => {
+    const k = normName(l.name);
+    const origin = l.origin || 'Wikivoyage';
+    const seen = (l.wikidata && byWikidata.get(l.wikidata)) || byName.get(k);
+    if (!seen) {
+      const card = { ...l, origins: [origin] };
+      out.push(card);
+      byName.set(k, card);
+      if (l.wikidata) byWikidata.set(l.wikidata, card);
+      return;
+    }
+    byName.set(k, seen);
+    if (l.wikidata && !seen.wikidata) { seen.wikidata = l.wikidata; byWikidata.set(l.wikidata, seen); }
+    if (!seen.origins.includes(origin)) seen.origins.push(origin);
+    // Keep the guide's words; otherwise the fuller description.
+    if (!seen.origins.slice(0, -1).includes('Wikivoyage') && str(l.content).length > str(seen.content).length) seen.content = l.content;
+    seen.url ||= l.url;
+    seen.hours ||= l.hours;
+    seen.lat ??= l.lat;
+    seen.lng ??= l.lng;
+  });
+  return out;
+}
+function rankListing(l) {
+  const { score, reasons } = scoreListing({ ...l, alt: l.alt || '', content: l.content || '', section: l.section || '' }, state.profile);
+  let s = score;
+  const n = (l.origins || []).length;
+  if (n > 1) { s += 2 * (n - 1); reasons.unshift(`Recommended by ${n} sources`); }
+  if (n === 1 && l.origins[0] === 'OpenStreetMap' && !l.notable) s -= 1;
+  return { l, score: s, reasons };
+}
+
+// ---------- Discover extras: dates, day trips, Ask Claude ----------
+
+// "Go next" in a Wikivoyage city guide lists nearby places and day trips.
+function parseGoNext(text = '') {
+  const m = text.match(/^==\s*Go next\s*==[^\n]*\n([\s\S]*?)(?=^==[^=]|(?![\s\S]))/m);
+  if (!m) return [];
+  const seen = new Set();
+  return m[1].split('\n').filter((l) => /^\*+\s*\S/.test(l)).map((line) => {
+    const link = line.match(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]/);
+    if (!link) return null;
+    const page = link[1].trim();
+    const name = (link[2] || page).trim();
+    if (/^(File|Image|Category):/i.test(page) || seen.has(name.toLowerCase())) return null;
+    seen.add(name.toLowerCase());
+    const text = cleanWiki(line.replace(/^\*+\s*/, '')).replace(name, '').replace(/^[\s:–—,.\-]+/, '').trim();
+    return { name, page, text: text.length > 220 ? `${text.slice(0, 217)}…` : text };
+  }).filter(Boolean).slice(0, 10);
+}
+
+function renderGoNext() {
+  const items = discover.loading ? [] : discover.goNext ?? [];
+  $('#discover-trips').hidden = !items.length;
+  $('#discover-gonext').innerHTML = items.map((g) => `
+    <li class="trip-item">
+      <div><div class="task-text">${escapeHTML(g.name)}</div>${g.text ? `<div class="task-meta">${escapeHTML(g.text)}</div>` : ''}</div>
+      <button type="button" class="small ghost" data-guide="${escapeHTML(g.page)}">See guide</button>
+    </li>`).join('');
+}
+$('#discover-gonext').addEventListener('click', (e) => {
+  const page = e.target.closest('[data-guide]')?.dataset.guide;
+  if (!page) return;
+  $('#discover-place').value = page;
+  loadDiscover(page);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+});
+
+// Festivals and other dates worth planning around, for this trip's route and
+// beyond. Dates marked "expected" follow the moon and can shift by a day or two.
+const TRIP_EVENTS = [
+  { cc: 'ES', city: 'Barcelona', from: '2027-01-17', to: '2027-01-18', name: 'Sant Antoni and the Tres Tombs parade', note: 'Horse-drawn parade and street fair in the Sant Antoni neighborhood.' },
+  { cc: 'ES', from: '2027-02-04', to: '2027-02-10', name: 'Carnival', note: "Parades and costumes across Spain (Cádiz has the biggest). Madrid ends it with the 'Burial of the Sardine' on Ash Wednesday, Feb 10." },
+  { cc: 'MA', from: '2027-02-08', to: '2027-03-09', name: 'Ramadan (expected)', note: 'Many cafés and restaurants close in daytime and some sights keep shorter hours. Evenings come alive after sunset (iftar). Be discreet eating and drinking in public during the day.' },
+  { cc: 'ES', from: '2027-03-15', to: '2027-03-19', city: 'Valencia', name: 'Las Fallas', note: 'Giant sculptures, fireworks and bonfires, all week.' },
+  { cc: 'ES', from: '2027-03-21', to: '2027-03-28', name: 'Semana Santa (Holy Week)', note: 'Processions in every town, biggest in Andalusia. Easter Sunday is Mar 28.' },
+  { cc: 'HR', from: '2027-03-28', to: '2027-03-29', name: 'Easter', note: 'Easter Sunday and Monday: many shops and some sights close.' },
+  { cc: 'SI', from: '2027-03-28', to: '2027-03-29', name: 'Easter', note: 'Easter Sunday and Monday: many shops close.' },
+  { cc: 'TH', from: '2027-04-13', to: '2027-04-15', name: 'Songkran (Thai New Year)', note: 'Nationwide water fights and street parties. Expect closures and packed transport; keep your phone in a waterproof pouch.' },
+  { cc: 'LA', from: '2027-04-14', to: '2027-04-16', name: 'Pi Mai (Lao New Year)', note: "Water festival, biggest and most traditional in Luang Prabang. Rooms and transport fill up, so book ahead." },
+  { cc: 'KH', from: '2027-04-14', to: '2027-04-16', name: 'Khmer New Year', note: 'Many businesses close and cities empty out as people head home.' },
+  { cc: 'VN', from: '2027-04-30', to: '2027-05-01', name: 'Reunification Day and Labour Day', note: 'Big holiday weekend with parades and fireworks in Ho Chi Minh City. Trains, buses and flights sell out.' },
+  { cc: 'PH', from: '2027-05-01', to: '2027-05-31', name: 'Flores de Mayo and Santacruzan', note: 'Flower festivals and evening processions in towns all month.' },
+  { cc: 'CN', from: '2027-05-01', to: '2027-05-05', name: 'May Day Golden Week', note: 'One of the busiest travel weeks of the year: book trains early and expect crowds.' },
+];
+const HOLIDAY_KEY = (cc, year) => `holidays:${cc}:${year}`;
+const holidayCache = {};
+async function loadHolidays(cc, year) {
+  const key = HOLIDAY_KEY(cc, year);
+  if (holidayCache[key]) return holidayCache[key];
+  try {
+    const cached = JSON.parse(localStorage.getItem(key) || 'null');
+    if (cached && Date.now() - cached.at < 30 * 86400000) return (holidayCache[key] = cached.list);
+  } catch { /* no cache */ }
+  let list = [];
+  try {
+    const res = await fetch(`https://date.nager.at/api/v3/PublicHolidays/${year}/${cc}`, { credentials: 'omit' });
+    if (res.ok && res.status !== 204) {
+      const data = await res.json();
+      list = (Array.isArray(data) ? data : []).filter((h) => isDayStr(h?.date)).map((h) => ({
+        date: h.date, name: str(h.name).slice(0, 100), local: str(h.localName).slice(0, 100), global: h.global !== false,
+      }));
+    }
+  } catch { return []; } // offline: try again later
+  holidayCache[key] = list;
+  try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), list })); } catch { /* storage full */ }
+  return list;
+}
+
+let whileThereFor = '';
+async function renderWhileThere(stop) {
+  const card = $('#discover-dates');
+  if (!stop || isIdea(stop)) { card.hidden = true; return; }
+  card.hidden = false;
+  $('#discover-dates-range').textContent = `${fmtDate(stop.arrive)} – ${fmtDate(stop.depart)}`;
+  const cc = countryCodeOf(stop);
+  const key = `${stop.id}:${stop.arrive}:${stop.depart}`;
+  whileThereFor = key;
+  const inStop = (from, to) => from <= stop.depart && to >= stop.arrive;
+  const place = `${stop.name} ${stop.guidePlace || ''}`.toLowerCase();
+  const festivals = TRIP_EVENTS.filter((e) => e.cc === cc && inStop(e.from, e.to) && (!e.city || place.includes(e.city.toLowerCase())))
+    .map((e) => ({ when: e.from === e.to ? fmtDate(e.from) : `${fmtDate(e.from)} – ${fmtDate(e.to)}`, sort: e.from, name: e.name, note: e.note, kind: 'Festival' }));
+  const draw = (holidays) => {
+    if (whileThereFor !== key) return; // another stop was picked meanwhile
+    const items = [...festivals, ...holidays].sort((a, b) => a.sort.localeCompare(b.sort));
+    $('#discover-events').innerHTML = items.length ? items.map((i) => `
+      <li class="event ${i.kind === 'Festival' ? 'fest' : 'hol'}">
+        <span class="event-when">${escapeHTML(i.when)}</span>
+        <div><div class="task-text">${escapeHTML(i.name)} <span class="event-kind">${i.kind}</span></div>
+        ${i.note ? `<div class="task-meta">${escapeHTML(i.note)}</div>` : ''}</div>
+      </li>`).join('')
+      : `<li class="empty">No festivals or public holidays we know of while you're in ${escapeHTML(stop.name)}. Try Ask Claude for local events.</li>`;
+  };
+  draw([]);
+  if (!cc) return;
+  const years = [...new Set([stop.arrive.slice(0, 4), stop.depart.slice(0, 4)])];
+  const lists = await Promise.all(years.map((y) => loadHolidays(cc, y)));
+  const holidays = lists.flat().filter((h) => h.global && h.date >= stop.arrive && h.date <= stop.depart)
+    .filter((h) => !festivals.some((f) => f.name.toLowerCase().includes(h.name.toLowerCase())))
+    .map((h) => ({ when: fmtDate(h.date), sort: h.date, name: h.name, note: `Public holiday${h.local && h.local !== h.name ? ` (${h.local})` : ''}: banks, many shops and some sights close.`, kind: 'Holiday' }));
+  draw(holidays);
+}
+
+// Opens Claude with this stop, the dates and the travel profile filled in.
+// Nothing is sent until you tap it, and notes or bookings are never included.
+function askClaudeUrl(stop) {
+  if (!stop) return 'https://claude.ai/new';
+  const nights = isIdea(stop) ? 0 : daysBetween(stop.arrive, stop.depart);
+  const about = PROFILE_QUESTIONS.filter((q) => q.type !== 'textarea' || state.profile[q.key])
+    .map((q) => {
+      const a = state.profile[q.key];
+      const v = Array.isArray(a) ? a.join(', ') : str(a).trim();
+      return v ? `- ${q.label.replace(/\?$/, '')}: ${v.slice(0, 300)}` : '';
+    }).filter(Boolean);
+  const where = stop.guidePlace && stop.guidePlace !== stop.name ? `${stop.guidePlace} (${stop.name}, ${stop.country})` : `${stop.name}, ${stop.country}`;
+  const when = isIdea(stop) ? 'sometime on my trip (dates not set yet)' : `from ${fmtDate(stop.arrive)} to ${fmtDate(stop.depart)}, ${stop.arrive.slice(0, 4)} (${nights} night${nights === 1 ? '' : 's'})`;
+  const prompt = [
+    `I'm a student on a gap semester and I'll be in ${where} ${when}.`,
+    about.length ? `About me:\n${about.join('\n')}` : '',
+    'Please suggest, for those exact dates:',
+    '1. Festivals, events, markets or concerts happening while I am there',
+    '2. The best day trips, with how to get there and roughly how long',
+    "3. Food and drinks I shouldn't miss, and good areas to eat",
+    '4. Nightlife that fits me',
+    '5. Two or three hidden gems most visitors miss',
+    'Keep it practical, with rough prices in US dollars, and say which days or times work best.',
+    'Search the web for current information. Compare several independent sources (locals and travel forums like Reddit, independent blogs, official tourism sites), skip sponsored or paid listings, and cite the source for each suggestion.',
+  ].filter(Boolean).join('\n\n');
+  return `https://claude.ai/new?q=${encodeURIComponent(prompt)}`;
+}
 
 // ---------- Profile: the travel-preferences quiz ----------
 
