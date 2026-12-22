@@ -1026,3 +1026,10 @@ button .i { margin-right: 2px; }
 .changes-preview ul { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: .88rem; }
 .changes-preview p { margin: 0; }
 .readonly #btn-changes { display: none; }
+.plan-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 12px; font-size: .9rem; }
+.plan-steps li { display: block; line-height: 1.5; }
+.plan-steps li > label + label { margin-top: 10px; }
+.plan-steps a { color: var(--accent); }
+.plan-steps li > button { display: block; margin: 8px 0 2px; }
+.plan-update-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: .9rem; }
+.readonly #btn-plan-sync { display: none; }
