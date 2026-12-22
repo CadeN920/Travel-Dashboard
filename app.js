@@ -2674,6 +2674,43 @@ settingsForm.addEventListener('submit', () => {
   render();
 });
 
+// Swap in a new itinerary (trip dates + stops) but keep everything else:
+// bookings, budget, to-dos, profile and wishlist. Things that pointed at an
+// old stop are re-attached to the matching new one (same id, else same name
+// and overlapping dates, else by date for bookings).
+const isItineraryOnly = (d) => d && d.trip && Array.isArray(d.stops) &&
+  !['bookings', 'todos', 'todoState', 'profile', 'wishlist', 'money'].some((k) => k in d);
+function mergeItinerary(data) {
+  const fresh = migrate({ trip: data.trip, stops: data.stops });
+  const oldStops = state.stops;
+  const byId = new Map(fresh.stops.map((s) => [s.id, s]));
+  const remap = (id) => {
+    if (!id || byId.has(id)) return id;
+    const old = oldStops.find((s) => s.id === id);
+    if (!old) return '';
+    const same = fresh.stops.filter((s) => s.name.toLowerCase() === old.name.toLowerCase());
+    const overlap = same.find((s) => !isIdea(s) && s.arrive < old.depart && old.arrive < s.depart);
+    return (overlap ?? same[0])?.id ?? '';
+  };
+  const next = { ...state, trip: fresh.trip, stops: fresh.stops };
+  const keep = state;
+  state = next; // autoStopId reads the new stops
+  try {
+    next.bookings = keep.bookings.map((b) => ({ ...b, stopId: remap(b.stopId) || autoStopId(b.type, b.start || '', b.end || '') }));
+  } finally {
+    state = keep;
+  }
+  next.wishlist = keep.wishlist.map((w) => ({ ...w, stopId: remap(w.stopId) || w.stopId }));
+  next.money = { ...keep.money, expenses: keep.money.expenses.map((e) => ({ ...e, stopId: remap(e.stopId) })) };
+  next.asiaPlan = null; // the planner starts again from the new stops
+  return migrate(next);
+}
+function itinerarySummary(d) {
+  const stops = migrate({ trip: d.trip, stops: d.stops }).stops.filter((s) => !isIdea(s));
+  const countries = new Set(stops.map((s) => s.country.trim().toLowerCase())).size;
+  return `${stops.length} stops in ${countries} countries, ${fmtDate(d.trip.start)} – ${fmtDate(d.trip.end)}`;
+}
+
 function replaceTrip(newState, label) {
   if (state.stops.length && !confirm(`Replace your current stops with ${label}?`)) return;
   state = migrate(newState);
@@ -2701,7 +2738,20 @@ $('#file-import').addEventListener('change', async (e) => {
   try {
     const data = JSON.parse(await file.text());
     if (!data.trip || !Array.isArray(data.stops)) throw new Error('bad format');
-    state = migrate(data);
+    if (isItineraryOnly(data) && state.stops.length) {
+      // An itinerary file (e.g. an updated plan): update the stops, keep the rest.
+      if (!confirm(`Update your itinerary from this file? ${itinerarySummary(data)}. Your bookings, budget, to-dos and profile stay as they are.`)) {
+        e.target.value = '';
+        return;
+      }
+      state = mergeItinerary(data);
+    } else {
+      if (state.stops.length && !confirm('Replace your whole trip with this backup? Everything on this device is swapped for what\'s in the file.')) {
+        e.target.value = '';
+        return;
+      }
+      state = migrate(data);
+    }
     save();
     render(true);
   } catch {
@@ -3437,6 +3487,7 @@ $('#btn-install-close').addEventListener('click', () => installDialog.close());
 //  "extras": [{"name": "Visas", "usd": 60}],
 //  "expenses": [{"date": "2027-01-10", "amount": 25, "currency": "EUR", "category": "food", "note": "Dinner"}]}
 
+const sortedStopsOf = (st) => st.stops.filter((s) => !isIdea(s)).sort((a, b) => a.arrive.localeCompare(b.arrive));
 const isDayStr = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(parseDate(d).getTime());
 
 function parseChanges(text) {
@@ -3482,6 +3533,28 @@ function planChanges(data) {
       const now = `${fmtDate(s.arrive)} → ${fmtDate(s.depart)}`;
       if (now !== was || c.status) lines.push(`${s.name}: ${was} becomes ${now}${c.status ? ` · ${s.status}` : ''}${note}`);
     });
+
+    if (data.itinerary && typeof data.itinerary === 'object') {
+      if (!data.itinerary.trip || !Array.isArray(data.itinerary.stops)) lines.push('Skipped the itinerary: it needs "trip" and "stops"');
+      else {
+        const sig = (st) => JSON.stringify([st.trip.start, st.trip.end, sortedStopsOf(st).map((s) => [s.name, s.arrive, s.depart, s.transport, s.notes])]);
+        const merged = mergeItinerary(data.itinerary);
+        if (sig(merged) === sig(state)) lines.push('Already set: itinerary');
+        else {
+          const before = sortedStops().map((s) => s.name);
+          const after = sortedStopsOf(merged).map((s) => s.name);
+          const added = after.filter((n) => !before.includes(n));
+          const removed = before.filter((n) => !after.includes(n));
+          lines.push(`Itinerary: ${itinerarySummary(data.itinerary)}`);
+          if (added.length) lines.push(`New stops: ${[...new Set(added)].join(', ')}`);
+          if (removed.length) lines.push(`Removed stops: ${[...new Set(removed)].join(', ')}`);
+          const moved = sortedStopsOf(merged).filter((n) => sortedStops().some((o) => o.name === n.name && (o.arrive !== n.arrive || o.depart !== n.depart))
+            && !sortedStops().some((o) => o.name === n.name && o.arrive === n.arrive && o.depart === n.depart));
+          if (moved.length) lines.push(`New dates: ${moved.map((n) => `${n.name} ${fmtDate(n.arrive)} → ${fmtDate(n.depart)}`).join(', ')}`);
+          Object.assign(state, merged);
+        }
+      }
+    }
 
     if (typeof data.asiaRoute === 'string') {
       const preset = ASIA_PRESETS.find((p) => p.name.toLowerCase() === data.asiaRoute.toLowerCase());
