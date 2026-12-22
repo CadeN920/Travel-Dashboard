@@ -1050,3 +1050,4 @@ button .i { margin-right: 2px; }
 }
 .button.primary { background: var(--grad); border: none; color: #fff; font-weight: 600; box-shadow: 0 4px 18px rgba(192, 77, 255, .35); }
 .button.primary:hover { background: var(--grad); filter: brightness(1.08); }
+.rec-src { margin-left: auto; font-size: .7rem; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
