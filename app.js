@@ -590,7 +590,9 @@ function renderStats() {
     [new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(routeKm(stops)) + ' km', 'Distance'],
     [nights, 'Nights planned'],
     ideaStops().length && [ideaStops().length, 'Ideas to plan'],
-    !readOnly && stops.length && [usdShort(tripEstimate().total), 'Est. trip cost'],
+    !readOnly && stops.length && (state.money.sheet?.kind === 'overview' && state.money.sheet.totals.budget != null
+      ? [usdShort(state.money.sheet.totals.budget), 'Trip budget']
+      : [usdShort(tripEstimate().total), 'Est. trip cost']),
     fav && [escapeHTML(fav.name), 'Top rated'],
   ].filter(Boolean);
   $('#stats').innerHTML = tiles
@@ -1524,8 +1526,9 @@ function renderBudget() {
   const spent = ov ? (ov.spent ?? 0) : sheet ? (sheet.actualTotal ?? 0) : appSpent;
   $('#budget-stops-card').hidden = !!ov; // the sheet's own breakdown replaces the estimate by stop
   // With the sheet in charge, the app's estimate is just a comparison, and logging here is a converter.
-  $('#budget-estimate-title').textContent = ov ? "For comparison: the app's estimate" : 'Estimated trip cost';
-  $('.extras').hidden = !!ov;
+  // With the spreadsheet connected, its numbers are the only ones shown.
+  $('#budget-estimate-card').hidden = !!ov;
+  $('.budget-top').classList.toggle('single', !!ov);
   $('#log-title').textContent = ov ? 'Convert spending' : 'Log spending';
   $('#log-hint').hidden = !ov;
   renderSheetCard(sheet, appSpent);
