@@ -111,8 +111,27 @@ const BOOKING_TYPE_IDS = ['flight', 'train', 'bus', 'ferry', 'stay', 'activity']
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const str = (v) => (v == null ? '' : String(v));
 function cleanSheet(x) {
-  if (!x || typeof x !== 'object' || !Array.isArray(x.rows)) return null;
   const money = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Math.round(Number(v) * 100) / 100);
+  if (x && typeof x === 'object' && x.kind === 'overview') {
+    const t = x.totals && typeof x.totals === 'object' ? x.totals : {};
+    const list = (a, n, f) => (Array.isArray(a) ? a : []).filter((r) => r && typeof r === 'object').slice(0, n).map(f);
+    return {
+      kind: 'overview', at: str(x.at).slice(0, 40), name: str(x.name).slice(0, 120),
+      totals: { budget: money(t.budget), spent: money(t.spent), remaining: money(t.remaining), have: money(t.have), beyond: money(t.beyond) },
+      places: list(x.places, 60, (r) => ({
+        leg: str(r.leg).slice(0, 40), where: str(r.where).slice(0, 80), budgeted: money(r.budgeted), spent: money(r.spent),
+        remaining: money(r.remaining), nights: money(r.nights), perDay: money(r.perDay), note: str(r.note).slice(0, 300),
+      })),
+      categories: list(x.categories, 20, (r) => ({ name: str(r.name).slice(0, 60), budgeted: money(r.budgeted), spent: money(r.spent), remaining: money(r.remaining) })),
+      methods: list(x.methods, 20, (r) => ({ name: str(r.name).slice(0, 40), spent: money(r.spent) })),
+      log: list(x.log, 400, (r) => ({
+        date: /^\d{4}-\d{2}-\d{2}$/.test(str(r.date)) ? str(r.date) : '', where: str(r.where).slice(0, 60), category: str(r.category).slice(0, 60),
+        amount: money(r.amount), paidWith: str(r.paidWith).slice(0, 40), note: str(r.note).slice(0, 200),
+      })),
+      notes: list(x.notes, 10, (r) => str(r).slice(0, 300)),
+    };
+  }
+  if (!x || typeof x !== 'object' || !Array.isArray(x.rows)) return null;
   return {
     at: str(x.at).slice(0, 40), name: str(x.name).slice(0, 120),
     rows: x.rows.slice(0, 60).filter((r) => r && typeof r === 'object').map((r) => ({ name: str(r.name).slice(0, 120), planned: money(r.planned), actual: money(r.actual) })),
@@ -1500,8 +1519,15 @@ function renderBudget() {
   // With a connected spreadsheet, its target and actual spending are the source of truth.
   const sheet = money.sheet;
   const appSpent = money.expenses.reduce((n, e) => n + e.usd, 0);
-  const budget = sheet?.target ?? sheet?.plannedTotal ?? money.budget ?? Math.round(pred.total);
-  const spent = sheet ? (sheet.actualTotal ?? 0) : appSpent;
+  const ov = sheet?.kind === 'overview' ? sheet.totals : null;
+  const budget = ov?.budget ?? sheet?.target ?? sheet?.plannedTotal ?? money.budget ?? Math.round(pred.total);
+  const spent = ov ? (ov.spent ?? 0) : sheet ? (sheet.actualTotal ?? 0) : appSpent;
+  $('#budget-stops-card').hidden = !!ov; // the sheet's own breakdown replaces the estimate by stop
+  // With the sheet in charge, the app's estimate is just a comparison, and logging here is a converter.
+  $('#budget-estimate-title').textContent = ov ? "For comparison: the app's estimate" : 'Estimated trip cost';
+  $('.extras').hidden = !!ov;
+  $('#log-title').textContent = ov ? 'Convert spending' : 'Log spending';
+  $('#log-hint').hidden = !ov;
   renderSheetCard(sheet, appSpent);
   const t = toISO(today());
   const { start, end } = state.trip;
@@ -1526,7 +1552,8 @@ function renderBudget() {
   if (document.activeElement !== input) input.value = sheet ? budget : money.budget ?? '';
   input.placeholder = `${Math.round(pred.total)} (the estimate)`;
   input.disabled = !!sheet;
-  $('#budget-input-note').textContent = sheet ? 'Comes from your spreadsheet (Target per person). Change it there.' : 'Leave it empty to use the estimate.';
+  $('#budget-input-note').textContent = ov ? 'Comes from your spreadsheet (Total budget on the Overview tab). Change it there.'
+    : sheet ? 'Comes from your spreadsheet (Target per person). Change it there.' : 'Leave it empty to use the estimate.';
 
   $('#budget-estimate').textContent = usd(pred.total);
   $('#budget-style').innerHTML = `Based on <strong>${escapeHTML(state.profile.budget || 'Moderate')}</strong> spending (from your <button class="link" data-goto="profile">travel profile</button>).`;
@@ -4078,16 +4105,22 @@ function doGet(e) {
   return send({ ok: true, name: newest.getName(), modified: newest.getLastUpdated().toISOString(), trip: plan.trip, stops: plan.stops, budget: readBudget() });
 }
 
-// The first tab whose name includes "Budget" (or the first tab), as plain values.
+// The spreadsheet's budget tabs (Overview, Budget, Spending Log…; not the
+// day-by-day Timeline), as plain values.
 function readBudget() {
   if (!BUDGET_SHEET_ID) return null;
   try {
     const ss = SpreadsheetApp.openById(BUDGET_SHEET_ID);
-    const tab = ss.getSheets().filter(function (t) { return /budget/i.test(t.getName()); })[0] || ss.getSheets()[0];
-    const values = tab.getDataRange().getValues().slice(0, 80).map(function (row) {
-      return row.slice(0, 15).map(function (v) { return v instanceof Date ? v.toISOString() : v; });
+    const tabs = {};
+    ss.getSheets().forEach(function (t) {
+      if (!/overview|budget|spend|log/i.test(t.getName())) return;
+      tabs[t.getName()] = t.getDataRange().getValues().slice(0, 400).filter(function (row) {
+        return row.some(function (v) { return v !== '' && v !== null; });
+      }).map(function (row) {
+        return row.slice(0, 12).map(function (v) { return v instanceof Date ? v.toISOString() : v; });
+      });
     });
-    return { name: ss.getName(), modified: DriveApp.getFileById(BUDGET_SHEET_ID).getLastUpdated().toISOString(), values: values };
+    return { name: ss.getName(), modified: DriveApp.getFileById(BUDGET_SHEET_ID).getLastUpdated().toISOString(), tabs: tabs };
   } catch (err) {
     return { error: String(err && err.message || err) };
   }
@@ -4288,7 +4321,8 @@ function applySheet(budget) {
     return;
   }
   if (budget.error) { showPlanStatus(`Budget spreadsheet: ${budget.error}`, true); return; }
-  const parsed = parseBudgetGrid(budget.values);
+  const tabs = budget.tabs && typeof budget.tabs === 'object' ? budget.tabs : null;
+  const parsed = (tabs && parseBudgetTabs(tabs)) || parseBudgetGrid(budget.values ?? (tabs ? Object.values(tabs)[0] : null));
   if (!parsed) { showPlanStatus('Found the spreadsheet, but no "Category" and "Estimated" columns in it.', true); return; }
   const next = cleanSheet({ ...parsed, name: budget.name, at: budget.modified });
   const same = JSON.stringify(next) === JSON.stringify(state.money.sheet);
@@ -4300,6 +4334,7 @@ function renderSheetCard(sheet, appSpent) {
   const card = $('#budget-sheet-card');
   card.hidden = !sheet;
   if (!sheet) return;
+  if (sheet.kind === 'overview') return renderOverviewCard(sheet, appSpent);
   const when = sheet.at ? new Date(sheet.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
   $('#budget-sheet-when').textContent = `${sheet.name}${when ? ` · edited ${when}` : ''}`;
   const money = (v) => (v == null ? '—' : usd(v));
@@ -4347,6 +4382,144 @@ function renderSheetSetup() {
   $('#sheet-folder-fields').hidden = !!sync.folder;
   if (sync.sheet && !f.sheet.value) f.sheet.value = `https://docs.google.com/spreadsheets/d/${sync.sheet}/edit`;
   const sheet = state.money.sheet;
-  $('#sheet-status').textContent = sheet ? `Reading ${sheet.name}: ${sheet.rows.length} categories, target ${sheet.target != null ? usd(sheet.target) : 'not found'}.` : 'Not connected yet.';
+  $('#sheet-status').textContent = !sheet ? 'Not connected yet.'
+    : sheet.kind === 'overview' ? `Reading ${sheet.name}: ${sheet.places.length} places, budget ${usd(sheet.totals.budget ?? 0)}.`
+      : `Reading ${sheet.name}: ${sheet.rows.length} categories, target ${sheet.target != null ? usd(sheet.target) : 'not found'}.`;
 }
 $('#btn-plan-sync').addEventListener('click', renderSheetSetup);
+
+// ---------- Budget spreadsheet with Overview / Budget / Spending Log tabs ----------
+//
+// Overview: a "Total budget | Spent so far | …" header with the numbers
+// below it, then "Leg | Where | Budgeted $ | Spent $ | Remaining $" (by
+// place), "Category | Budgeted $ | …" and "Paid with | Spent $" tables.
+// Budget: per place, Nights, Per day $ and "How it was estimated".
+// Spending Log: Date | Where | Category | Amount $ | Paid with | Note.
+// Everything is found by its header labels, so rows can move.
+
+function parseBudgetTabs(tabs) {
+  const names = Object.keys(tabs);
+  const tab = (re) => tabs[names.find((n) => re.test(n))] ?? null;
+  const overview = tab(/overview/i);
+  if (!Array.isArray(overview)) return null;
+  const lc = (v) => str(v).trim().toLowerCase();
+  const rowsOf = (g) => (Array.isArray(g) ? g : []).map((r) => (Array.isArray(r) ? r : []).map((v) => (v == null ? '' : v)));
+  const ov = rowsOf(overview);
+  // header row → column index by label
+  const cols = (row, labels) => Object.fromEntries(Object.entries(labels).map(([k, re]) => [k, row.findIndex((v) => re.test(lc(v)))]));
+  const findHeader = (grid, must) => grid.findIndex((r) => must.every((re) => r.some((v) => re.test(lc(v)))));
+
+  // Totals
+  const th = findHeader(ov, [/^total budget/, /^spent/]);
+  const totals = {};
+  if (th >= 0 && ov[th + 1]) {
+    const c = cols(ov[th], { budget: /^total budget/, spent: /^spent/, remaining: /remaining/, have: /money you have/, beyond: /beyond/ });
+    Object.entries(c).forEach(([k, i]) => { totals[k] = i >= 0 ? cellNum(ov[th + 1][i]) : null; });
+  }
+  // A table: rows after its header until a "Total" row or a blank label
+  const table = (grid, must, labels, label) => {
+    const h = findHeader(grid, must);
+    if (h < 0) return [];
+    const c = cols(grid[h], labels);
+    const out = [];
+    for (let r = h + 1; r < grid.length; r++) {
+      const row = grid[r];
+      const name = str(row[c[label]]).trim();
+      if (!name || /^total$/i.test(name)) break;
+      const nums = Object.fromEntries(Object.entries(c).map(([k, i]) => [k, i >= 0 ? row[i] : '']));
+      if (Object.entries(nums).every(([k, v]) => k === label || k === 'leg' || cellNum(v) == null)) break; // a note line
+      out.push(nums);
+    }
+    return out;
+  };
+  const places = table(ov, [/^leg$/, /^where$/, /^budgeted/], { leg: /^leg$/, where: /^where$/, budgeted: /^budgeted/, spent: /^spent/, remaining: /^remaining/ }, 'where')
+    .map((r) => ({ leg: str(r.leg), where: str(r.where), budgeted: cellNum(r.budgeted), spent: cellNum(r.spent) ?? 0, remaining: cellNum(r.remaining) }));
+  const categories = table(ov, [/^category$/, /^budgeted/], { name: /^category$/, budgeted: /^budgeted/, spent: /^spent/, remaining: /^remaining/ }, 'name')
+    .map((r) => ({ name: str(r.name), budgeted: cellNum(r.budgeted), spent: cellNum(r.spent) ?? 0, remaining: cellNum(r.remaining) }));
+  const methods = table(ov, [/^paid with$/, /^spent/], { name: /^paid with$/, spent: /^spent/ }, 'name')
+    .map((r) => ({ name: str(r.name), spent: cellNum(r.spent) ?? 0 }));
+
+  // Budget tab: nights, per day and the reasoning, matched by place name
+  const bg = rowsOf(tab(/^budget/i));
+  const bh = findHeader(bg, [/^where$/, /^total/]);
+  if (bh >= 0) {
+    const c = cols(bg[bh], { where: /^where$/, nights: /^nights/, perDay: /^per day/, note: /how it was estimated|note/ });
+    places.forEach((p) => {
+      const hit = bg.slice(bh + 1).find((r) => lc(r[c.where]) === p.where.toLowerCase())
+        // whole-trip lines like "Transport: long-haul flights" sit under the same Where column
+        ?? null;
+      if (!hit) return;
+      p.nights = c.nights >= 0 ? cellNum(hit[c.nights]) : null;
+      p.perDay = c.perDay >= 0 ? cellNum(hit[c.perDay]) : null;
+      p.note = c.note >= 0 ? str(hit[c.note]) : '';
+    });
+    // Notes for the whole-trip lines (e.g. "Transport: getting around", "Before the trip", "Buffer")
+    places.filter((p) => !p.note).forEach((p) => {
+      const word = p.where.toLowerCase().split(/[\s(]/)[0];
+      const hits = bg.slice(bh + 1).filter((r) => lc(r[c.where]).startsWith(word) && c.note >= 0 && str(r[c.note]));
+      if (hits.length) p.note = hits.map((r) => `${str(r[c.where])}: ${str(r[c.note])}`).join(' · ');
+    });
+  }
+
+  // Spending Log
+  const sl = rowsOf(tab(/spend|log/i));
+  const sh = findHeader(sl, [/^date$/, /^amount/]);
+  const log = [];
+  if (sh >= 0) {
+    const c = cols(sl[sh], { date: /^date$/, where: /^where$/, category: /^category$/, amount: /^amount/, paidWith: /paid with/, note: /^note/ });
+    for (let r = sh + 1; r < sl.length; r++) {
+      const row = sl[r];
+      const amount = cellNum(row[c.amount]);
+      if (amount == null) continue;
+      const d = str(row[c.date]).slice(0, 10);
+      log.push({ date: /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : '', where: str(row[c.where]), category: str(row[c.category]), amount, paidWith: c.paidWith >= 0 ? str(row[c.paidWith]) : '', note: c.note >= 0 ? str(row[c.note]) : '' });
+    }
+  }
+  if (!places.length && totals.budget == null) return null;
+  return { kind: 'overview', totals, places, categories, methods, log };
+}
+
+function renderOverviewCard(sheet, appSpent) {
+  const when = sheet.at ? new Date(sheet.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  $('#budget-sheet-when').textContent = `${sheet.name}${when ? ` · edited ${when}` : ''}`;
+  const t = sheet.totals;
+  const here = sortedStops().find((s) => stopStatus(s) === 'current');
+  const hereKeys = here ? [here.name, here.country].map((x) => x.toLowerCase()) : [];
+  const pct = (spent, budgeted) => (budgeted ? Math.min(100, (Math.max(0, spent) / budgeted) * 100) : 0);
+  const row = (p, i) => {
+    const over = p.budgeted != null && p.spent > p.budgeted;
+    const isHere = hereKeys.includes(p.where.toLowerCase());
+    const detail = [p.nights ? `${p.nights} nights` : '', p.perDay ? `about ${usd(p.perDay)} a day` : '', p.note].filter(Boolean).join(' · ');
+    return `<details class="place-row${isHere ? ' here' : ''}${over ? ' over' : ''}" data-i="${i}">
+      <summary>
+        <span class="place-name">${escapeHTML(p.where)}${isHere ? ' <span class="badge">Now</span>' : ''}</span>
+        <span class="place-bar"><span style="width:${pct(p.spent, p.budgeted)}%"></span></span>
+        <span class="place-nums">${p.spent ? usd(p.spent) : '–'} <span class="muted">of ${p.budgeted != null ? usd(p.budgeted) : '–'}</span></span>
+      </summary>
+      ${detail ? `<p class="place-note">${escapeHTML(detail)}</p>` : ''}
+    </details>`;
+  };
+  const legs = [];
+  sheet.places.forEach((p, i) => {
+    // "Not tagged to a place" should stay at $0; only show it when it isn't.
+    if (/not tagged/i.test(p.where) && !p.spent && !p.budgeted) return;
+    const leg = p.leg || 'Other';
+    let g = legs.find((x) => x.leg === leg);
+    if (!g) legs.push((g = { leg, items: [] }));
+    g.items.push(row(p, i));
+  });
+  const recent = [...sheet.log].reverse().slice(0, 6);
+  $('#budget-sheet-table').innerHTML = `
+    ${t.have != null ? `<p class="sheet-have">Money you have: <strong>${usd(t.have)}</strong>${t.beyond != null ? ` · <strong>${usd(t.beyond)}</strong> beyond the budget` : ''}</p>` : ''}
+    ${legs.map((g) => `<h3 class="leg-head">${escapeHTML(g.leg)}</h3>${g.items.join('')}`).join('')}
+    ${sheet.categories.length ? `<h3 class="leg-head">By category</h3>${sheet.categories.map((c) => `
+      <div class="place-row flat"><div class="place-sum"><span class="place-name">${escapeHTML(c.name)}</span>
+        <span class="place-bar"><span style="width:${pct(c.spent, c.budgeted)}%"></span></span>
+        <span class="place-nums">${c.spent ? usd(c.spent) : '–'} <span class="muted">of ${c.budgeted != null ? usd(c.budgeted) : '–'}</span></span></div></div>`).join('')}` : ''}
+    ${sheet.methods.some((m) => m.spent) ? `<p class="sheet-methods">Paid with: ${sheet.methods.filter((m) => m.spent).map((m) => `${escapeHTML(m.name)} ${usd(m.spent)}`).join(' · ')}</p>` : ''}
+    ${recent.length ? `<h3 class="leg-head">Latest in your Spending Log</h3><ul class="sheet-log">${recent.map((e) => `
+      <li><span>${escapeHTML(e.note || e.category || 'Payment')}<span class="muted"> · ${escapeHTML([e.date ? fmtDate(e.date) : '', e.where, e.category].filter(Boolean).join(' · '))}</span></span><strong>${usd(e.amount)}</strong></li>`).join('')}</ul>` : ''}`;
+  $('#budget-sheet-app').hidden = !appSpent;
+  $('#budget-sheet-app').textContent = appSpent
+    ? `The ${usd(appSpent)} logged in the app below isn't in your sheet's totals. Copy those US$ amounts into your Spending Log so everything stays in one place.` : '';
+}
