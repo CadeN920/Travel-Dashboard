@@ -1051,3 +1051,8 @@ button .i { margin-right: 2px; }
 .button.primary { background: var(--grad); border: none; color: #fff; font-weight: 600; box-shadow: 0 4px 18px rgba(192, 77, 255, .35); }
 .button.primary:hover { background: var(--grad); filter: brightness(1.08); }
 .rec-src { margin-left: auto; font-size: .7rem; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
+.q-part { padding-top: 6px; }
+.q-part + .q { margin-top: -6px; }
+.q-part h3 { margin: 0; font-size: 1.05rem; }
+.q-part p { margin: 4px 0 0; font-size: .85rem; }
+.profile-form .q-part:not(:first-child) { margin-top: 14px; padding-top: 20px; border-top: 1px solid var(--line); }

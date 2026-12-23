@@ -2108,6 +2108,23 @@ function scoreListing(l, profile) {
   if (profile.budget === 'Happy to splurge sometimes' && tier.includes('splurge')) score += 1;
   if (profile.food === 'Try anything once' && l.type === 'eat' && /traditional|local|street food|market/.test(text)) score += 1;
 
+  // Nightlife and outdoor style.
+  if (profile.nightlife === 'Not really my thing' && (l.type === 'drink' || /nightclub|\bclub\b/.test(text))) score -= 2;
+  if (profile.nightlife === 'Bars and live music' && (l.type === 'drink' || /live music|jazz|concert|\bbar\b|\bpub\b/.test(text)) && !/nightclub/.test(text)) {
+    score += 1.5; reasons.push('Your nightlife');
+  }
+  if (profile.nightlife === 'Clubs and late nights' && /nightclub|\bclubs?\b|dance|\bdj\b|late/.test(text)) { score += 2.5; reasons.push('Your nightlife'); }
+  const outdoorish = /hike|hiking|trail|trek|mountain|nature|canyon|waterfall|gorge|national park/.test(text);
+  const adventure = /dive|diving|snorkel|kayak|raft|climb|surf|zipline|zip line|paraglid|motorbike|canyoning/.test(text);
+  if (profile.outdoors === 'Easy walks and parks' && /\bpark\b|garden|promenade|waterfront/.test(text)) score += 0.5;
+  if (profile.outdoors === 'Day hikes' && outdoorish) { score += 2; reasons.push('Outdoors'); }
+  if (/^Big adventures/.test(profile.outdoors || '') && (outdoorish || adventure)) { score += adventure ? 3 : 2; reasons.push('Adventure'); }
+  if (profile.travelWith === 'A group of friends' && /group|pub crawl|hostel|tour|party/.test(text)) score += 0.5;
+  if (profile.travelWith === 'Solo' && /walking tour|free tour|hostel|café|cafe|class/.test(text)) score += 0.5;
+  // Things to avoid sink to the bottom.
+  const avoid = str(profile.avoid).toLowerCase().split(/[^a-zà-ÿ]+/).filter((w) => w.length >= 5).map((w) => w.replace(/s$/, ''));
+  if (avoid.some((w) => text.includes(w))) score -= 4;
+
   // Words from your goals and must-dos (e.g. "Sahara", "cooking class").
   const goalWords = `${profile.goals || ''} ${profile.mustDos || ''}`.toLowerCase()
     .split(/[^a-zà-ÿ]+/).filter((w) => w.length >= 5);
@@ -2625,27 +2642,43 @@ function askClaudeUrl(stop) {
 
 // ---------- Profile: the travel-preferences quiz ----------
 
+// Part 1 shapes the Discover ranking (the guide, map and Wikipedia can use
+// these). Part 2 is optional and only goes into "Ask Claude".
 const PROFILE_QUESTIONS = [
-  { key: 'rhythm', label: 'Early bird or night owl?', type: 'single',
-    options: ['Early bird', 'Somewhere in between', 'Night owl'] },
-  { key: 'interests', label: 'What do you love doing when you travel?', hint: 'Pick as many as you like.', type: 'multi',
+  { key: 'travelWith', part: 1, label: 'Who are you traveling with?', type: 'single',
+    options: ['Solo', 'A friend or partner', 'A group of friends'] },
+  { key: 'interests', part: 1, label: 'What do you love doing when you travel?', hint: 'Pick as many as you like.', type: 'multi',
     options: ['Food & restaurants', 'Cafés', 'Nightlife', 'Live music', 'Festivals & events', 'Museums & history',
       'Architecture', 'Art', 'Local culture', 'Hiking & nature', 'Beaches', 'Sports', 'Markets & shopping',
       'Photography', 'Wellness'] },
-  { key: 'food', label: 'How adventurous are you with food?', type: 'single',
+  { key: 'rhythm', part: 1, label: 'Early bird or night owl?', type: 'single',
+    options: ['Early bird', 'Somewhere in between', 'Night owl'] },
+  { key: 'nightlife', part: 1, label: "What's your nightlife style?", type: 'single',
+    options: ['Not really my thing', 'Bars and live music', 'Clubs and late nights'] },
+  { key: 'outdoors', part: 1, label: 'How adventurous are you outdoors?', type: 'single',
+    options: ['Easy walks and parks', 'Day hikes', 'Big adventures (treks, diving, motorbikes)'] },
+  { key: 'food', part: 1, label: 'How adventurous are you with food?', type: 'single',
     options: ['Keep it familiar', 'Open to new things', 'Try anything once'] },
-  { key: 'pace', label: 'What pace do you like?', type: 'single',
+  { key: 'diet', part: 1, label: 'Any dietary needs or allergies?', type: 'text', placeholder: 'e.g. vegetarian, no shellfish' },
+  { key: 'pace', part: 1, label: 'What pace do you like?', type: 'single',
     options: ['Slow and deep', 'Balanced', 'See as much as possible'] },
-  { key: 'budget', label: 'Day-to-day budget?', type: 'single',
+  { key: 'budget', part: 1, label: 'Day-to-day budget?', type: 'single',
     options: ['Shoestring', 'Moderate', 'Happy to splurge sometimes'] },
-  { key: 'social', label: 'How do you like to spend your time?', type: 'single',
-    options: ['With my travel crew', 'Meeting new people', 'Mix in some solo time'] },
-  { key: 'diet', label: 'Any dietary needs or allergies?', type: 'text', placeholder: 'e.g. vegetarian, no shellfish' },
-  { key: 'goals', label: 'What do you want to get out of this trip?', type: 'textarea',
+  { key: 'avoid', part: 1, label: 'Anything you want to avoid?', type: 'text', placeholder: 'e.g. tourist traps, long queues, big crowds' },
+  { key: 'goals', part: 1, label: 'What do you want to get out of this trip?', type: 'textarea',
     placeholder: 'e.g. get comfortable speaking Spanish, see the Sahara, make friends from other countries' },
-  { key: 'mustDos', label: 'Anything you already know you have to do?', type: 'textarea',
+  { key: 'mustDos', part: 1, label: 'Anything you already know you have to do?', type: 'textarea',
     placeholder: 'e.g. a cooking class in Italy, the night markets in Hanoi' },
+  { key: 'stay', part: 2, label: 'Where do you like to stay?', type: 'single',
+    options: ['Hostels', 'Budget rooms and Airbnbs', 'Nicer hotels now and then'] },
+  { key: 'transport', part: 2, label: 'How do you like to get around between places?', type: 'single',
+    options: ['Cheapest, even if slow', 'A balance', 'Fastest'] },
+  { key: 'languages', part: 2, label: 'Which languages do you speak?', type: 'text', placeholder: 'e.g. English, some Spanish' },
 ];
+const PROFILE_PARTS = {
+  1: ['Your travel style', 'These shape the suggestions in Discover.'],
+  2: ['Optional: help Claude plan better', 'Only used when you tap "Ask Claude about this stop". The guide and map can\'t use these.'],
+};
 
 const profileAnswered = () => PROFILE_QUESTIONS.filter((q) => {
   const v = state.profile[q.key];
@@ -2654,7 +2687,10 @@ const profileAnswered = () => PROFILE_QUESTIONS.filter((q) => {
 
 function buildProfileForm() {
   const form = $('#profile-form');
+  let part = 0;
   form.innerHTML = PROFILE_QUESTIONS.map((q) => {
+    const head = q.part !== part ? `<div class="q-part"><h3>${escapeHTML(PROFILE_PARTS[q.part][0])}</h3><p class="muted">${escapeHTML(PROFILE_PARTS[q.part][1])}</p></div>` : '';
+    part = q.part;
     const field = q.type === 'text'
       ? `<input name="${q.key}" placeholder="${escapeHTML(q.placeholder)}" />`
       : q.type === 'textarea'
@@ -2662,7 +2698,7 @@ function buildProfileForm() {
         : `<div class="opts">${q.options.map((o) => `
             <label class="opt"><input type="${q.type === 'multi' ? 'checkbox' : 'radio'}" name="${q.key}" value="${escapeHTML(o)}" /><span>${escapeHTML(o)}</span></label>`).join('')}
           </div>`;
-    return `<fieldset class="q">
+    return `${head}<fieldset class="q">
       <legend>${escapeHTML(q.label)}${q.hint ? ` <span class="muted">${escapeHTML(q.hint)}</span>` : ''}</legend>
       ${field}
     </fieldset>`;
