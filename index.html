@@ -30,7 +30,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&display=swap" />
-  <link rel="stylesheet" href="style.css?v=21" />
+  <link rel="stylesheet" href="style.css?v=22" />
 </head>
 <body>
   <header class="topbar">
@@ -205,7 +205,7 @@
         <p id="budget-input-note" class="muted small-print">Leave it empty to use the estimate.</p>
       </section>
       <section class="card budget-card">
-        <div class="card-head"><h2>Estimated trip cost</h2></div>
+        <div class="card-head"><h2 id="budget-estimate-title">Estimated trip cost</h2></div>
         <div id="budget-estimate" class="big-number"></div>
         <p id="budget-style" class="muted small-print"></p>
         <div id="budget-cats" class="bars"></div>
@@ -234,7 +234,8 @@
     </section>
 
     <section class="card">
-      <div class="card-head"><h2>Log spending</h2></div>
+      <div class="card-head"><h2 id="log-title">Log spending</h2></div>
+      <p id="log-hint" class="muted small-print" hidden>Type what you paid in any currency to get the US$ amount, then copy it into your spreadsheet's Spending Log.</p>
       <form id="expense-form" class="expense-form" autocomplete="off">
         <label class="amt">Amount <input name="amount" type="number" inputmode="decimal" min="0" step="any" required placeholder="0.00" /></label>
         <label>Currency <select name="currency"></select></label>
@@ -257,7 +258,7 @@
       <p id="expense-preview" class="muted small-print"></p>
     </section>
 
-    <section class="card">
+    <section id="budget-stops-card" class="card">
       <div class="card-head">
         <h2>By stop</h2>
         <span class="muted progress-label"><span class="key est">Estimate</span><span class="key spent">Spent</span></span>
@@ -795,6 +796,6 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"
           integrity="sha384-TcHRA3zBbn+Lexh5n+Oil4guNPOS3rjNDpGRAN46u/s/mB2IZ50ceC6TYDU2yvgK" crossorigin="anonymous"></script>
   <script src="config.js"></script>
-  <script src="app.js?v=21"></script>
+  <script src="app.js?v=22"></script>
 </body>
 </html>
