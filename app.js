@@ -110,6 +110,15 @@ const EXPENSE_CATS = { stay: 'Stays', food: 'Food & drink', local: 'Getting arou
 const BOOKING_TYPE_IDS = ['flight', 'train', 'bus', 'ferry', 'stay', 'activity'];
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const str = (v) => (v == null ? '' : String(v));
+function cleanSheet(x) {
+  if (!x || typeof x !== 'object' || !Array.isArray(x.rows)) return null;
+  const money = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Math.round(Number(v) * 100) / 100);
+  return {
+    at: str(x.at).slice(0, 40), name: str(x.name).slice(0, 120),
+    rows: x.rows.slice(0, 60).filter((r) => r && typeof r === 'object').map((r) => ({ name: str(r.name).slice(0, 120), planned: money(r.planned), actual: money(r.actual) })),
+    plannedTotal: money(x.plannedTotal), actualTotal: money(x.actualTotal), target: money(x.target),
+  };
+}
 function migrate(data) {
   data.trip ??= {};
   data.trip.name = str(data.trip.name) || 'My Trip';
@@ -157,6 +166,8 @@ function migrate(data) {
       stopId: str(e.stopId),
       note: str(e.note).slice(0, 200),
     })),
+    // Numbers read from the budget spreadsheet (see Drive plan updates).
+    sheet: cleanSheet(m.sheet),
     // One-off costs the estimate can't see (insurance, visas, gear…), in US$.
     extras: (Array.isArray(m.extras) ? m.extras : []).filter((x) => x && typeof x === 'object').slice(0, 100).map((x) => ({
       id: str(x.id) || uid(), name: str(x.name).slice(0, 80) || 'Cost', usd: Math.max(0, num(x.usd)),
@@ -165,7 +176,12 @@ function migrate(data) {
   // Plan file in Google Drive that the app checks for itinerary updates.
   const ps = data.planSync;
   data.planSync = ps && typeof ps === 'object' && /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(str(ps.url)) && /^[\w-]{20,80}$/.test(str(ps.key))
-    ? { url: str(ps.url), key: str(ps.key), seen: str(ps.seen).slice(0, 40) } : null;
+    ? {
+      url: str(ps.url), key: str(ps.key), seen: str(ps.seen).slice(0, 40),
+      folder: /^[\w-]{10,100}$/.test(str(ps.folder)) ? str(ps.folder) : '',
+      prefix: str(ps.prefix).slice(0, 80),
+      sheet: /^[\w-]{20,100}$/.test(str(ps.sheet)) ? str(ps.sheet) : '',
+    } : null;
   // Asia leg planner draft.
   const ap = data.asiaPlan;
   data.asiaPlan = ap && typeof ap === 'object' && Array.isArray(ap.stops) ? {
@@ -1481,8 +1497,12 @@ function renderBudget() {
   if (readOnly) return;
   const pred = tripEstimate();
   const { money } = state;
-  const budget = money.budget ?? Math.round(pred.total);
-  const spent = money.expenses.reduce((n, e) => n + e.usd, 0);
+  // With a connected spreadsheet, its target and actual spending are the source of truth.
+  const sheet = money.sheet;
+  const appSpent = money.expenses.reduce((n, e) => n + e.usd, 0);
+  const budget = sheet?.target ?? sheet?.plannedTotal ?? money.budget ?? Math.round(pred.total);
+  const spent = sheet ? (sheet.actualTotal ?? 0) : appSpent;
+  renderSheetCard(sheet, appSpent);
   const t = toISO(today());
   const { start, end } = state.trip;
   const before = t < start;
@@ -1503,8 +1523,10 @@ function renderBudget() {
       <p class="budget-tip">${tip}</p>
     </div>`;
   const input = $('#budget-input');
-  if (document.activeElement !== input) input.value = money.budget ?? '';
+  if (document.activeElement !== input) input.value = sheet ? budget : money.budget ?? '';
   input.placeholder = `${Math.round(pred.total)} (the estimate)`;
+  input.disabled = !!sheet;
+  $('#budget-input-note').textContent = sheet ? 'Comes from your spreadsheet (Target per person). Change it there.' : 'Leave it empty to use the estimate.';
 
   $('#budget-estimate').textContent = usd(pred.total);
   $('#budget-style').innerHTML = `Based on <strong>${escapeHTML(state.profile.budget || 'Moderate')}</strong> spending (from your <button class="link" data-goto="profile">travel profile</button>).`;
@@ -1529,7 +1551,7 @@ function renderBudget() {
   // The spending log, newest first.
   const list = $('#expense-list');
   const items = [...money.expenses].sort((a, b) => b.date.localeCompare(a.date) || 0);
-  $('#expense-total').textContent = items.length ? `${items.length} item${items.length === 1 ? '' : 's'} · ${usd(spent)}` : '';
+  $('#expense-total').textContent = items.length ? `${items.length} item${items.length === 1 ? '' : 's'} · ${usd(appSpent)}` : '';
   // Only rebuild the log when it changed, so a tap on × isn't lost to a redraw.
   const listKey = JSON.stringify(items.map((e) => [e.id, e.usd, e.note, expenseStop(e)?.name]));
   if (list.dataset.key === listKey) return finishBudgetForm(t);
@@ -4030,12 +4052,13 @@ const PLAN_CHECK_MINUTES = 15;
 let planCheckedAt = 0;
 let planOffer = null; // { data, modified, name }
 
-function planScript(key, folderId, prefix) {
+function planScript(key, folderId, prefix, sheetId) {
   return `// Wanderlog: lets your Wanderlog app read your newest plan file.
 // It only reads one folder and only answers when the app sends this key.
 const KEY = ${JSON.stringify(key)};
 const FOLDER_ID = ${JSON.stringify(folderId)};
 const NAME_STARTS_WITH = ${JSON.stringify(prefix)};
+const BUDGET_SHEET_ID = ${JSON.stringify(sheetId || '')}; // optional: your budget spreadsheet
 
 function doGet(e) {
   if (!e || !e.parameter || e.parameter.key !== KEY) return send({ ok: false, error: 'wrong key' });
@@ -4052,7 +4075,22 @@ function doGet(e) {
   try { plan = JSON.parse(newest.getBlob().getDataAsString()); } catch (err) {
     return send({ ok: false, error: newest.getName() + ' is not valid JSON' });
   }
-  return send({ ok: true, name: newest.getName(), modified: newest.getLastUpdated().toISOString(), trip: plan.trip, stops: plan.stops });
+  return send({ ok: true, name: newest.getName(), modified: newest.getLastUpdated().toISOString(), trip: plan.trip, stops: plan.stops, budget: readBudget() });
+}
+
+// The first tab whose name includes "Budget" (or the first tab), as plain values.
+function readBudget() {
+  if (!BUDGET_SHEET_ID) return null;
+  try {
+    const ss = SpreadsheetApp.openById(BUDGET_SHEET_ID);
+    const tab = ss.getSheets().filter(function (t) { return /budget/i.test(t.getName()); })[0] || ss.getSheets()[0];
+    const values = tab.getDataRange().getValues().slice(0, 80).map(function (row) {
+      return row.slice(0, 15).map(function (v) { return v instanceof Date ? v.toISOString() : v; });
+    });
+    return { name: ss.getName(), modified: DriveApp.getFileById(BUDGET_SHEET_ID).getLastUpdated().toISOString(), values: values };
+  } catch (err) {
+    return { error: String(err && err.message || err) };
+  }
 }
 
 function send(obj) {
@@ -4063,7 +4101,7 @@ function send(obj) {
 const PLAN_MANIFEST = `{
   "timeZone": "America/Denver",
   "runtimeVersion": "V8",
-  "oauthScopes": ["https://www.googleapis.com/auth/drive.readonly"],
+  "oauthScopes": ["https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/spreadsheets.readonly"],
   "webapp": { "executeAs": "USER_DEPLOYING", "access": "ANYONE_ANONYMOUS" }
 }
 `;
@@ -4083,6 +4121,7 @@ async function checkPlanSync({ manual = false } = {}) {
   planCheckedAt = Date.now();
   try {
     const plan = await fetchPlan(sync.url, sync.key);
+    applySheet(plan.budget);
     if (!manual && plan.modified === sync.seen) return;
     const { draft, lines } = planChanges({ 'wanderlog-changes': 1, itinerary: { trip: plan.trip, stops: plan.stops } });
     const changes = lines.filter((l) => !/^(Skipped|Already)/.test(l));
@@ -4151,7 +4190,7 @@ $('#btn-plan-copy-script').addEventListener('click', async (e) => {
   const folderId = folderIdFrom(f.folder.value);
   if (!folderId) return showError('#plan-sync-error', 'Paste the link to your Drive folder first (open the folder in Drive and copy the address).');
   showError('#plan-sync-error', '');
-  await navigator.clipboard.writeText(planScript(f.key.value, folderId, f.prefix.value.trim()));
+  await navigator.clipboard.writeText(planScript(f.key.value, folderId, f.prefix.value.trim(), ''));
   e.target.textContent = 'Copied ✓';
   setTimeout(() => { e.target.textContent = 'Copy the script'; }, 2000);
 });
@@ -4171,7 +4210,8 @@ $('#btn-plan-connect').addEventListener('click', async (e) => {
   e.target.textContent = 'Checking…';
   try {
     const plan = await fetchPlan(url, f.key.value);
-    state.planSync = { url, key: f.key.value, seen: '' };
+    state.planSync = { url, key: f.key.value, seen: '', folder: folderIdFrom(f.folder.value), prefix: f.prefix.value.trim(), sheet: '' };
+    applySheet(plan.budget);
     save();
     renderPlanDialog();
     showPlanStatus(`Connected: found ${plan.name} (${plan.stops.length} stops).`);
@@ -4190,3 +4230,123 @@ $('#btn-plan-disconnect').addEventListener('click', () => {
   $('#plan-sync-form').elements.key.value = newPlanKey();
   renderPlanDialog();
 });
+
+// ---------- Budget spreadsheet: read through the same Drive script ----------
+//
+// The sheet has a "Category | Estimated" block, a "Category | Actual" block,
+// a TOTAL row and a "Target" row. Finding those by their labels (not fixed
+// cells) means rows can be added or moved in the sheet.
+
+const sheetIdFrom = (text) => str(text).trim().match(/spreadsheets\/d\/([\w-]{20,})/)?.[1] ?? (/^[\w-]{20,100}$/.test(str(text).trim()) ? str(text).trim() : '');
+const cellNum = (v) => {
+  if (typeof v === 'number') return v;
+  const t = str(v).replace(/[$,\s]/g, '').replace(/^\((.*)\)$/, '-$1');
+  return t !== '' && Number.isFinite(Number(t)) ? Number(t) : null;
+};
+function parseBudgetGrid(values) {
+  if (!Array.isArray(values)) return null;
+  const grid = values.map((r) => (Array.isArray(r) ? r : []).map((v) => (v == null ? '' : v)));
+  const lc = (v) => str(v).trim().toLowerCase();
+  const hr = grid.findIndex((r) => r.some((v) => lc(v) === 'category') && r.some((v) => /estimat|planned/.test(lc(v))));
+  if (hr < 0) return null;
+  const head = grid[hr].map(lc);
+  const catCols = head.map((v, i) => (v === 'category' ? i : -1)).filter((i) => i >= 0);
+  const estCol = head.findIndex((v) => /estimat|planned/.test(v));
+  const actCol = head.findIndex((v) => /^actual/.test(v));
+  const planCat = catCols.filter((i) => i < estCol).pop() ?? catCols[0];
+  const actCat = actCol >= 0 ? catCols.filter((i) => i < actCol).pop() ?? planCat : -1;
+  const rows = [];
+  let plannedTotal = null;
+  let actualTotal = null;
+  let r = hr + 1;
+  for (; r < grid.length; r++) {
+    const name = str(grid[r][planCat]).trim();
+    if (/^total$/i.test(name)) {
+      plannedTotal = cellNum(grid[r][estCol]);
+      const t = actCat >= 0 && /^total$/i.test(str(grid[r][actCat]).trim()) ? cellNum(grid[r][actCol]) : null;
+      actualTotal = t;
+      break;
+    }
+    if (!name) continue;
+    const actRow = actCat >= 0 ? grid.slice(hr + 1).find((g) => lc(g[actCat]) === name.toLowerCase()) : null;
+    rows.push({ name, planned: cellNum(grid[r][estCol]), actual: actRow ? cellNum(actRow[actCol]) : null });
+  }
+  const sum = (k) => rows.reduce((n, x) => n + (x[k] ?? 0), 0);
+  if (plannedTotal == null) plannedTotal = sum('planned');
+  if (actualTotal == null || (actualTotal === 0 && sum('actual'))) actualTotal = sum('actual');
+  let target = null;
+  for (let i = hr; i < grid.length; i++) {
+    const j = grid[i].findIndex((v) => /target/.test(lc(v)));
+    if (j >= 0) { target = grid[i].slice(j + 1).map(cellNum).find((v) => v != null) ?? null; break; }
+  }
+  return { rows, plannedTotal, actualTotal, target };
+}
+
+function applySheet(budget) {
+  if (!budget) {
+    if (state.planSync?.sheet === '' && state.money.sheet) { state.money.sheet = null; save(); render(); }
+    return;
+  }
+  if (budget.error) { showPlanStatus(`Budget spreadsheet: ${budget.error}`, true); return; }
+  const parsed = parseBudgetGrid(budget.values);
+  if (!parsed) { showPlanStatus('Found the spreadsheet, but no "Category" and "Estimated" columns in it.', true); return; }
+  const next = cleanSheet({ ...parsed, name: budget.name, at: budget.modified });
+  const same = JSON.stringify(next) === JSON.stringify(state.money.sheet);
+  if (!same) { state.money.sheet = next; save(); render(); }
+  renderSheetSetup();
+}
+
+function renderSheetCard(sheet, appSpent) {
+  const card = $('#budget-sheet-card');
+  card.hidden = !sheet;
+  if (!sheet) return;
+  const when = sheet.at ? new Date(sheet.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  $('#budget-sheet-when').textContent = `${sheet.name}${when ? ` · edited ${when}` : ''}`;
+  const money = (v) => (v == null ? '—' : usd(v));
+  const rows = sheet.rows.map((r) => {
+    const diff = r.actual != null && r.planned != null ? r.actual - r.planned : null;
+    return `<div class="sheet-row"><span class="sheet-name">${escapeHTML(r.name)}</span><span>${money(r.planned)}</span>
+      <span>${money(r.actual)}</span><span class="${diff > 0 ? 'over' : diff < 0 ? 'under' : ''}">${diff == null ? '' : `${diff > 0 ? '+' : diff < 0 ? '−' : ''}${usd(Math.abs(diff))}`}</span></div>`;
+  }).join('');
+  const vsTarget = sheet.target != null && sheet.plannedTotal != null ? sheet.plannedTotal - sheet.target : null;
+  $('#budget-sheet-table').innerHTML = `
+    <div class="sheet-row sheet-head"><span class="sheet-name">Category</span><span>Planned</span><span>Actual</span><span>Diff</span></div>
+    ${rows}
+    <div class="sheet-row sheet-total"><span class="sheet-name">Total</span><span>${money(sheet.plannedTotal)}</span><span>${money(sheet.actualTotal)}</span><span></span></div>
+    ${sheet.target != null ? `<p class="sheet-target">Target: <strong>${usd(sheet.target)}</strong>${vsTarget != null ? ` · your plan is ${usd(Math.abs(vsTarget))} ${vsTarget <= 0 ? 'under' : 'over'} it` : ''}</p>` : ''}`;
+  $('#budget-sheet-app').hidden = !appSpent;
+  $('#budget-sheet-app').textContent = appSpent ? `You've also logged ${usd(appSpent)} in the app below. It isn't counted here: add it to your spreadsheet so everything stays in one place.` : '';
+}
+
+// Connect dialog: add the budget spreadsheet to the existing script.
+$('#btn-sheet-copy').addEventListener('click', async (e) => {
+  const sync = state.planSync;
+  const f = $('#plan-sync-form').elements;
+  const folder = sync?.folder || folderIdFrom(f.sheetFolder.value);
+  const sheet = sheetIdFrom(f.sheet.value);
+  showError('#plan-sync-error', '');
+  if (!sync) return;
+  if (!folder) return showError('#plan-sync-error', 'Paste the link to your plan folder in Drive first (the same one as before).');
+  if (!sheet) return showError('#plan-sync-error', 'Paste the link to your budget spreadsheet (open it in Google Sheets and copy the address).');
+  const prefix = sync.folder ? sync.prefix : f.sheetPrefix.value.trim();
+  state.planSync = { ...sync, folder, prefix, sheet };
+  save();
+  await navigator.clipboard.writeText(planScript(sync.key, folder, prefix, sheet));
+  e.target.textContent = 'Copied ✓';
+  setTimeout(() => { e.target.textContent = 'Copy the updated script'; }, 2000);
+});
+$('#btn-sheet-copy-manifest').addEventListener('click', async (e) => {
+  await navigator.clipboard.writeText(PLAN_MANIFEST);
+  e.target.textContent = 'Copied ✓';
+  setTimeout(() => { e.target.textContent = 'Copy the settings'; }, 2000);
+});
+function renderSheetSetup() {
+  const sync = state.planSync;
+  if (!sync) return;
+  const f = $('#plan-sync-form').elements;
+  $('#sheet-folder-fields').hidden = !!sync.folder;
+  if (sync.sheet && !f.sheet.value) f.sheet.value = `https://docs.google.com/spreadsheets/d/${sync.sheet}/edit`;
+  const sheet = state.money.sheet;
+  $('#sheet-status').textContent = sheet ? `Reading ${sheet.name}: ${sheet.rows.length} categories, target ${sheet.target != null ? usd(sheet.target) : 'not found'}.` : 'Not connected yet.';
+}
+$('#btn-plan-sync').addEventListener('click', renderSheetSetup);
