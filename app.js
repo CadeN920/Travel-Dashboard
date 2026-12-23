@@ -4106,21 +4106,24 @@ function doGet(e) {
 }
 
 // The spreadsheet's budget tabs (Overview, Budget, Spending Log…; not the
-// day-by-day Timeline), as plain values.
+// day-by-day Timeline), read with the Sheets API so read-only access is enough.
 function readBudget() {
   if (!BUDGET_SHEET_ID) return null;
   try {
-    const ss = SpreadsheetApp.openById(BUDGET_SHEET_ID);
+    const meta = Sheets.Spreadsheets.get(BUDGET_SHEET_ID, { fields: 'properties.title,sheets.properties.title' });
+    const names = meta.sheets.map(function (t) { return t.properties.title; })
+      .filter(function (n) { return /overview|budget|spend|log/i.test(n); });
+    const res = Sheets.Spreadsheets.Values.batchGet(BUDGET_SHEET_ID, {
+      ranges: names.map(function (n) { return "'" + n.replace(/'/g, "''") + "'!A1:L400"; }),
+      valueRenderOption: 'UNFORMATTED_VALUE', dateTimeRenderOption: 'FORMATTED_STRING',
+    });
     const tabs = {};
-    ss.getSheets().forEach(function (t) {
-      if (!/overview|budget|spend|log/i.test(t.getName())) return;
-      tabs[t.getName()] = t.getDataRange().getValues().slice(0, 400).filter(function (row) {
+    (res.valueRanges || []).forEach(function (vr, i) {
+      tabs[names[i]] = (vr.values || []).filter(function (row) {
         return row.some(function (v) { return v !== '' && v !== null; });
-      }).map(function (row) {
-        return row.slice(0, 12).map(function (v) { return v instanceof Date ? v.toISOString() : v; });
       });
     });
-    return { name: ss.getName(), modified: DriveApp.getFileById(BUDGET_SHEET_ID).getLastUpdated().toISOString(), tabs: tabs };
+    return { name: meta.properties.title, modified: DriveApp.getFileById(BUDGET_SHEET_ID).getLastUpdated().toISOString(), tabs: tabs };
   } catch (err) {
     return { error: String(err && err.message || err) };
   }
@@ -4134,6 +4137,7 @@ function send(obj) {
 const PLAN_MANIFEST = `{
   "timeZone": "America/Denver",
   "runtimeVersion": "V8",
+  "dependencies": { "enabledAdvancedServices": [{ "userSymbol": "Sheets", "serviceId": "sheets", "version": "v4" }] },
   "oauthScopes": ["https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/spreadsheets.readonly"],
   "webapp": { "executeAs": "USER_DEPLOYING", "access": "ANYONE_ANONYMOUS" }
 }
@@ -4315,15 +4319,17 @@ function parseBudgetGrid(values) {
   return { rows, plannedTotal, actualTotal, target };
 }
 
+let sheetProblem = '';
 function applySheet(budget) {
   if (!budget) {
     if (state.planSync?.sheet === '' && state.money.sheet) { state.money.sheet = null; save(); render(); }
     return;
   }
-  if (budget.error) { showPlanStatus(`Budget spreadsheet: ${budget.error}`, true); return; }
+  if (budget.error) { sheetProblem = `Couldn't read it: ${budget.error}`; renderSheetSetup(); return; }
+  sheetProblem = '';
   const tabs = budget.tabs && typeof budget.tabs === 'object' ? budget.tabs : null;
   const parsed = (tabs && parseBudgetTabs(tabs)) || parseBudgetGrid(budget.values ?? (tabs ? Object.values(tabs)[0] : null));
-  if (!parsed) { showPlanStatus('Found the spreadsheet, but no "Category" and "Estimated" columns in it.', true); return; }
+  if (!parsed) { sheetProblem = 'Found the spreadsheet, but not the tables the app looks for.'; renderSheetSetup(); return; }
   const next = cleanSheet({ ...parsed, name: budget.name, at: budget.modified });
   const same = JSON.stringify(next) === JSON.stringify(state.money.sheet);
   if (!same) { state.money.sheet = next; save(); render(); }
@@ -4382,7 +4388,8 @@ function renderSheetSetup() {
   $('#sheet-folder-fields').hidden = !!sync.folder;
   if (sync.sheet && !f.sheet.value) f.sheet.value = `https://docs.google.com/spreadsheets/d/${sync.sheet}/edit`;
   const sheet = state.money.sheet;
-  $('#sheet-status').textContent = !sheet ? 'Not connected yet.'
+  $('#sheet-status').classList.toggle('error', !!sheetProblem);
+  $('#sheet-status').textContent = sheetProblem ? sheetProblem : !sheet ? 'Not connected yet.'
     : sheet.kind === 'overview' ? `Reading ${sheet.name}: ${sheet.places.length} places, budget ${usd(sheet.totals.budget ?? 0)}.`
       : `Reading ${sheet.name}: ${sheet.rows.length} categories, target ${sheet.target != null ? usd(sheet.target) : 'not found'}.`;
 }
@@ -4397,6 +4404,20 @@ $('#btn-plan-sync').addEventListener('click', renderSheetSetup);
 // Spending Log: Date | Where | Category | Amount $ | Paid with | Note.
 // Everything is found by its header labels, so rows can move.
 
+// "2027-01-06…", "1/6/2027" or "Jan 6" → "2027-01-06" (a missing year comes from the trip).
+function sheetDate(v) {
+  const t = str(v).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(t)) return t.slice(0, 10);
+  const pad = (n) => String(n).padStart(2, '0');
+  let m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (m) return `${m[3]}-${pad(m[1])}-${pad(m[2])}`;
+  m = t.match(/^([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?$/);
+  const mon = m && ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].indexOf(m[1].toLowerCase());
+  if (!m || mon < 0) return '';
+  let year = Number(m[3]) || Number(state.trip.start.slice(0, 4));
+  if (!m[3] && mon + 1 < Number(state.trip.start.slice(5, 7))) year += 1; // e.g. "Jan 6" on a trip starting in December
+  return `${year}-${pad(mon + 1)}-${pad(m[2])}`;
+}
 function parseBudgetTabs(tabs) {
   const names = Object.keys(tabs);
   const tab = (re) => tabs[names.find((n) => re.test(n))] ?? null;
@@ -4471,8 +4492,7 @@ function parseBudgetTabs(tabs) {
       const row = sl[r];
       const amount = cellNum(row[c.amount]);
       if (amount == null) continue;
-      const d = str(row[c.date]).slice(0, 10);
-      log.push({ date: /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : '', where: str(row[c.where]), category: str(row[c.category]), amount, paidWith: c.paidWith >= 0 ? str(row[c.paidWith]) : '', note: c.note >= 0 ? str(row[c.note]) : '' });
+      log.push({ date: sheetDate(row[c.date]), where: str(row[c.where]), category: str(row[c.category]), amount, paidWith: c.paidWith >= 0 ? str(row[c.paidWith]) : '', note: c.note >= 0 ? str(row[c.note]) : '' });
     }
   }
   if (!places.length && totals.budget == null) return null;
