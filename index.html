@@ -30,7 +30,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&display=swap" />
-  <link rel="stylesheet" href="style.css?v=20" />
+  <link rel="stylesheet" href="style.css?v=21" />
 </head>
 <body>
   <header class="topbar">
@@ -202,7 +202,7 @@
         <label class="budget-edit">Your budget (US$)
           <input id="budget-input" type="number" inputmode="numeric" min="0" step="100" />
         </label>
-        <p class="muted small-print">Leave it empty to use the estimate.</p>
+        <p id="budget-input-note" class="muted small-print">Leave it empty to use the estimate.</p>
       </section>
       <section class="card budget-card">
         <div class="card-head"><h2>Estimated trip cost</h2></div>
@@ -225,6 +225,13 @@
         </div>
       </section>
     </div>
+
+    <section id="budget-sheet-card" class="card" hidden>
+      <div class="card-head"><h2>From your spreadsheet</h2><span id="budget-sheet-when" class="muted card-note"></span></div>
+      <div id="budget-sheet-table" class="sheet-table"></div>
+      <p class="muted small-print">Your spreadsheet is the source of truth: type numbers there and they show up here the next time the app checks (when you open it, or Check now).</p>
+      <p id="budget-sheet-app" class="warn-note small-print" hidden></p>
+    </section>
 
     <section class="card">
       <div class="card-head"><h2>Log spending</h2></div>
@@ -451,6 +458,25 @@
       </div>
       <div id="plan-sync-on" class="stack" hidden>
         <p>Connected. The app checks your Drive plan when it opens and asks before updating your stops.</p>
+        <details class="sheet-setup">
+          <summary>Budget spreadsheet: <span id="sheet-status" class="muted"></span></summary>
+          <p class="muted small-print">Add your budget spreadsheet to the same script, and the Budget tab shows what you type in the sheet (planned, actual and target). Takes about 3 minutes.</p>
+          <ol class="plan-steps">
+            <li id="sheet-folder-fields"><label>Link to the Drive folder with your plan file (same as before)
+              <input name="sheetFolder" placeholder="https://drive.google.com/drive/folders/…" /></label>
+              <label><span>Plan file name starts with <span class="muted">(same as before)</span></span>
+              <input name="sheetPrefix" placeholder="e.g. my-trip-plan" /></label></li>
+            <li><label>Link to your budget spreadsheet
+              <input name="sheet" placeholder="https://docs.google.com/spreadsheets/d/…" /></label></li>
+            <li>In your Apps Script project, open <strong>Code.gs</strong>, select all, and paste:
+              <button type="button" id="btn-sheet-copy" class="small">Copy the updated script</button></li>
+            <li>Open <strong>appsscript.json</strong>, select all, and paste:
+              <button type="button" id="btn-sheet-copy-manifest" class="small">Copy the settings</button>
+              then click <strong>Save</strong>.</li>
+            <li>Click <strong>Deploy → Manage deployments</strong>, the pencil (Edit), set <strong>Version</strong> to <strong>New version</strong>, then <strong>Deploy</strong>. Allow access again (it now also asks to <strong>see your spreadsheets</strong>). The web app address stays the same.</li>
+            <li>Come back here and click <strong>Check now</strong>.</li>
+          </ol>
+        </details>
         <menu>
           <button type="button" id="btn-plan-check">Check now</button>
           <button type="button" id="btn-plan-disconnect" class="danger">Disconnect</button>
@@ -769,6 +795,6 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"
           integrity="sha384-TcHRA3zBbn+Lexh5n+Oil4guNPOS3rjNDpGRAN46u/s/mB2IZ50ceC6TYDU2yvgK" crossorigin="anonymous"></script>
   <script src="config.js"></script>
-  <script src="app.js?v=20"></script>
+  <script src="app.js?v=21"></script>
 </body>
 </html>

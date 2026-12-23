@@ -1056,3 +1056,19 @@ button .i { margin-right: 2px; }
 .q-part h3 { margin: 0; font-size: 1.05rem; }
 .q-part p { margin: 4px 0 0; font-size: .85rem; }
 .profile-form .q-part:not(:first-child) { margin-top: 14px; padding-top: 20px; border-top: 1px solid var(--line); }
+.sheet-table { display: flex; flex-direction: column; }
+.sheet-row { display: grid; grid-template-columns: minmax(0, 1fr) 84px 84px 72px; gap: 10px; padding: 7px 2px; font-size: .86rem; border-bottom: 1px solid rgba(255, 255, 255, .05); font-variant-numeric: tabular-nums; }
+.sheet-row > span:not(.sheet-name) { text-align: right; }
+.sheet-head { font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.sheet-total { font-weight: 700; border-bottom: none; }
+.sheet-name { overflow: hidden; text-overflow: ellipsis; }
+.sheet-row .over { color: var(--danger); }
+.sheet-row .under { color: var(--good); }
+.sheet-target { margin: 10px 2px 0; font-size: .9rem; }
+.sheet-setup { margin-top: 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
+.sheet-setup summary { cursor: pointer; font-weight: 600; }
+.sheet-setup .plan-steps { margin-top: 12px; }
+#budget-input:disabled { opacity: .7; }
+@media (max-width: 860px) {
+  .sheet-row { grid-template-columns: minmax(0, 1fr) 66px 66px 58px; gap: 6px; font-size: .8rem; }
+}
