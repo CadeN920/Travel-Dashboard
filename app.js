@@ -2724,17 +2724,17 @@ const fmtRange = (from, to) => (from === to ? fmtDate(from)
   : from.slice(0, 7) === to.slice(0, 7) ? `${fmtDate(from)}–${parseDate(to).getDate()}` : `${fmtDate(from)} – ${fmtDate(to)}`);
 // City event calendars. Only pages that exist for that city; Songkick works everywhere.
 const WHATS_ON = {
-  Barcelona: [['Time Out', 'https://www.timeout.com/barcelona'], ['Resident Advisor (clubs)', 'https://ra.co/events/es/barcelona']],
-  Madrid: [['Madrid tourism calendar', 'https://www.esmadrid.com/agenda'], ['Time Out', 'https://www.timeout.com/madrid'], ['Resident Advisor (clubs)', 'https://ra.co/events/es/madrid']],
-  Lisbon: [['Time Out', 'https://www.timeout.com/lisbon'], ['Resident Advisor (clubs)', 'https://ra.co/events/pt/lisbon']],
-  Porto: [['Time Out', 'https://www.timeout.com/porto'], ['Resident Advisor (clubs)', 'https://ra.co/events/pt/porto']],
-  Rome: [['Rome tourism: music', 'https://www.turismoroma.it/en/tipo-evento/music'], ['Time Out', 'https://www.timeout.com/rome'], ['Resident Advisor (clubs)', 'https://ra.co/events/it/rome']],
+  Barcelona: [['Time Out', 'https://www.timeout.com/barcelona']],
+  Madrid: [['Madrid tourism calendar', 'https://www.esmadrid.com/agenda'], ['Time Out', 'https://www.timeout.com/madrid']],
+  Lisbon: [['Time Out', 'https://www.timeout.com/lisbon']],
+  Porto: [['Time Out', 'https://www.timeout.com/porto']],
+  Rome: [['Rome tourism: music', 'https://www.turismoroma.it/en/tipo-evento/music'], ['Time Out', 'https://www.timeout.com/rome']],
   Florence: [['Florence tourism calendar', 'https://www.feelflorence.it/en/events']],
-  Prague: [['Prague concerts calendar', 'https://prague.eu/en/akce-kategorie/concerts'], ['Time Out', 'https://www.timeout.com/prague'], ['Resident Advisor (clubs)', 'https://ra.co/events/cz/prague']],
-  Vienna: [['Vienna tourism calendar', 'https://www.wien.info/en/now-on/events'], ['Time Out', 'https://www.timeout.com/vienna'], ['Resident Advisor (clubs)', 'https://ra.co/events/at/vienna']],
-  Budapest: [['Time Out', 'https://www.timeout.com/budapest'], ['Resident Advisor (clubs)', 'https://ra.co/events/hu/budapest']],
+  Prague: [['Prague concerts calendar', 'https://prague.eu/en/akce-kategorie/concerts'], ['Time Out', 'https://www.timeout.com/prague']],
+  Vienna: [['Vienna tourism calendar', 'https://www.wien.info/en/now-on/events'], ['Time Out', 'https://www.timeout.com/vienna']],
+  Budapest: [['Time Out', 'https://www.timeout.com/budapest']],
   Ljubljana: [['Ljubljana tourism calendar', 'https://www.visitljubljana.com/en/visitors/events/events-in-ljubljana/']],
-  Bangkok: [['Time Out', 'https://www.timeout.com/bangkok'], ['Resident Advisor (clubs)', 'https://ra.co/events/th/bangkok']],
+  Bangkok: [['Time Out', 'https://www.timeout.com/bangkok']],
 };
 // For a stop named after a country, the cities it most likely means.
 const WHATS_ON_COUNTRY = {
@@ -3229,6 +3229,7 @@ const TRIP_EVENTS = [
   { cc: 'ES', city: 'Madrid', from: '2027-01-29', to: '2027-01-29', name: 'Sidecars', kind: 'Concert', genre: 'Spanish rock', note: 'Madrid pop-rock band.' },
   { cc: 'ES', city: 'Madrid', from: '2027-01-30', to: '2027-01-30', name: 'Carlos Ares', kind: 'Concert', genre: 'Spanish pop', note: 'Spanish singer-songwriter.' },
   { cc: 'ES', city: 'Madrid', from: '2027-02-05', to: '2027-02-05', name: 'El Barrio', kind: 'Concert', genre: 'Flamenco pop', note: 'Flamenco-pop from Cádiz; a very Spanish night out.' },
+  { cc: 'PT', from: '2027-02-13', to: '2027-02-13', name: 'Circoloco Madrid', kind: 'Concert', genre: 'House, techno', where: 'IFEMA, Madrid', tags: ['Nightlife', 'Festivals & events'], big: true, confirm: true, note: 'The Ibiza party comes to Madrid. You’re in Portugal that night: about 1 hr 15 by plane from Lisbon, or move the Madrid days.' },
   { cc: 'PT', city: 'Porto', from: '2027-02-14', to: '2027-02-14', name: 'Mariza', kind: 'Concert', genre: 'Fado', where: 'Coliseu do Porto', big: true, note: 'The best-known fado singer alive, 9:30 pm on Valentine’s night. Tickets from about €85.' },
   { cc: 'IT', city: 'Rome', from: '2027-03-04', to: '2027-03-05', name: 'Santa Cecilia orchestra', kind: 'Concert', genre: 'Classical', where: 'Auditorium Parco della Musica', tags: ['Art'], note: 'Rome’s great symphony orchestra in Renzo Piano’s concert halls.' },
   { cc: 'CZ', city: 'Prague', from: '2027-03-03', to: '2027-04-13', name: 'Spectaculare festival', kind: 'Concert', genre: 'Electronic and audiovisual', tags: ['Nightlife', 'Art'], note: 'Concerts mixing music and visuals at venues around the city.' },
