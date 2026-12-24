@@ -2591,7 +2591,7 @@ function discCard(x, stop, mustSee, rank = 0) {
   li.innerHTML = `
     <div class="disc-photo photo t-${escapeHTML(x.event ? l.kind : l.type || 'see')}"${hasWikiPhoto(x) ? ` data-wiki="${escapeHTML(l.wikiTitle || l.name)}"` : ''}><img alt="" /><span class="tile-icon">${icon(kindIcon)}</span>${rank ? `<span class="rank">#${rank}</span>` : ''}${x.event && !l.weekly ? `<span class="date-badge">${escapeHTML(parseDate(l.sort).toLocaleDateString(undefined, { month: 'short' }))}<b>${parseDate(l.sort).getDate()}</b></span>` : ''}</div>
     <div class="disc-body">
-      <p class="disc-type">${mustSee ? `<span class="must-tag">${x.event ? 'Headline' : 'Must see'}</span>` : ''}${escapeHTML(typeLabel(x))}</p>
+      <p class="disc-type">${mustSee ? `<span class="must-tag">${x.event ? (x.l.trip ? 'Worth the trip' : 'Headline') : 'Must see'}</span>` : ''}${escapeHTML(typeLabel(x))}</p>
       <h3 class="disc-name">${escapeHTML(l.name)}</h3>
       ${l.content || l.note ? `<p class="disc-line">${escapeHTML(oneLine(l.note || l.content))}</p>` : ''}
       ${facts.length ? `<p class="disc-facts">${facts.map(escapeHTML).join('<span>·</span>')}</p>` : ''}
@@ -2751,6 +2751,20 @@ function whatsOnLinks(city) {
   ]);
 }
 
+// Where headline events happen, to work out which stops are within reach.
+const EVENT_PLACES = {
+  Barcelona: [41.39, 2.17], Madrid: [40.42, -3.70], Valencia: [39.47, -0.38], Lisbon: [38.72, -9.14], Porto: [41.15, -8.61],
+  Rome: [41.90, 12.50], Venice: [45.44, 12.33], Vienna: [48.21, 16.37], Budapest: [47.50, 19.04], Prague: [50.08, 14.44],
+  Ljubljana: [46.06, 14.51], 'Alpe d’Huez': [45.09, 6.07], Amsterdam: [52.37, 4.90], Bangkok: [13.76, 100.50],
+  'Luang Prabang': [19.89, 102.13], Manila: [14.60, 120.98], Marrakech: [31.63, -7.98], 'Siem Reap': [13.36, 103.86],
+};
+const REACH_KM = 1500; // about a short flight
+const kmBetween = (a, b) => {
+  const r = Math.PI / 180, dLat = (b[0] - a[0]) * r, dLng = (b[1] - a[1]) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLng / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+};
+
 async function loadEvents(stop) {
   const key = `${stop.id}:${stop.arrive}:${stop.depart}`;
   if (eventsFor === key) return;
@@ -2776,6 +2790,20 @@ async function loadEvents(stop) {
         when: e.weekly ? weeklyWhen(e) : fmtRange(e.from, e.to), where,
       };
     });
+  // Big events elsewhere that are within reach during the stay.
+  const here = [stop.lat, stop.lng];
+  // Skip ones another stop on the trip already puts you at.
+  const atOtherStop = (e) => sortedStops().some((o) => o.id !== stop.id && o.arrive <= e.to && o.depart >= e.from && countryCodeOf(o) === e.cc
+    && (o.name.trim().toLowerCase() === (o.country || '').trim().toLowerCase() || `${o.name} ${o.guidePlace || ''}`.toLowerCase().includes(e.city.toLowerCase())));
+  const nearby = !stop.lat ? [] : TRIP_EVENTS.filter((e) => e.big && !e.weekly && EVENT_PLACES[e.city] && inStop(e.from, e.to) && !curated.some((c) => c.name === e.name) && !atOtherStop(e))
+    .map((e) => ({ e, km: kmBetween(here, EVENT_PLACES[e.city]) }))
+    .filter(({ km }) => km > 40 && km <= REACH_KM)
+    .map(({ e, km }) => ({
+      ...e, type: e.kind, sort: e.from, trip: true, when: fmtRange(e.from, e.to),
+      where: `${e.city} · ${km < 400 ? `about ${Math.round(km / 10) * 10} km away` : 'a short flight away'}`, confirm: false,
+      note: `${e.note}${e.confirm ? ' Date still to be confirmed.' : ''}`,
+    }));
+  curated.push(...nearby);
   discover.events = curated;
   const [ticketed, holidays] = await Promise.all([loadTicketed(stop), cc ? loadStayHolidays(stop, cc) : []]);
   if (eventsFor !== key) return;
@@ -3229,7 +3257,12 @@ const TRIP_EVENTS = [
   { cc: 'ES', city: 'Madrid', from: '2027-01-29', to: '2027-01-29', name: 'Sidecars', kind: 'Concert', genre: 'Spanish rock', note: 'Madrid pop-rock band.' },
   { cc: 'ES', city: 'Madrid', from: '2027-01-30', to: '2027-01-30', name: 'Carlos Ares', kind: 'Concert', genre: 'Spanish pop', note: 'Spanish singer-songwriter.' },
   { cc: 'ES', city: 'Madrid', from: '2027-02-05', to: '2027-02-05', name: 'El Barrio', kind: 'Concert', genre: 'Flamenco pop', note: 'Flamenco-pop from Cádiz; a very Spanish night out.' },
-  { cc: 'PT', from: '2027-02-13', to: '2027-02-13', name: 'Circoloco Madrid', kind: 'Concert', genre: 'House, techno', where: 'IFEMA, Madrid', tags: ['Nightlife', 'Festivals & events'], big: true, confirm: true, note: 'The Ibiza party comes to Madrid. You’re in Portugal that night: about 1 hr 15 by plane from Lisbon, or move the Madrid days.' },
+  { cc: 'ES', city: 'Madrid', from: '2027-02-13', to: '2027-02-13', name: 'Circoloco Madrid', kind: 'Concert', genre: 'House, techno', where: 'IFEMA', tags: ['Nightlife', 'Festivals & events'], big: true, confirm: true, note: 'The Ibiza party’s big Madrid night.' },
+  // Headline events off the route, shown as "Worth the trip" from stops within reach
+  { cc: 'IT', city: 'Venice', from: '2027-01-30', to: '2027-02-09', name: 'Carnival of Venice', kind: 'Festival', tags: ['Festivals & events', 'Photography', 'Local culture'], big: true, note: 'Masks, costumes and balls across the city; busiest on the last weekend.' },
+  { cc: 'FR', city: 'Alpe d’Huez', from: '2027-03-20', to: '2027-03-27', name: 'Tomorrowland Winter', kind: 'Concert', genre: 'EDM, house, techno', tags: ['Nightlife', 'Festivals & events', 'Nature & hikes'], big: true, note: 'The Belgian festival’s week of DJs on a ski mountain in the French Alps. Sells out early.' },
+  { cc: 'NL', city: 'Amsterdam', from: '2027-03-26', to: '2027-03-28', name: 'DGTL Amsterdam', kind: 'Concert', genre: 'Techno, house', tags: ['Nightlife', 'Festivals & events'], big: true, note: 'One of Europe’s best-known techno and house festivals, at the old NDSM shipyard.' },
+  { cc: 'TH', city: 'Bangkok', from: '2027-04-24', to: '2027-04-25', name: 'Bruno Mars: The Romantic Tour', kind: 'Concert', genre: 'Pop', where: 'Rajamangala Stadium', big: true, note: 'Two stadium nights in Bangkok.' },
   { cc: 'PT', city: 'Porto', from: '2027-02-14', to: '2027-02-14', name: 'Mariza', kind: 'Concert', genre: 'Fado', where: 'Coliseu do Porto', big: true, note: 'The best-known fado singer alive, 9:30 pm on Valentine’s night. Tickets from about €85.' },
   { cc: 'IT', city: 'Rome', from: '2027-03-04', to: '2027-03-05', name: 'Santa Cecilia orchestra', kind: 'Concert', genre: 'Classical', where: 'Auditorium Parco della Musica', tags: ['Art'], note: 'Rome’s great symphony orchestra in Renzo Piano’s concert halls.' },
   { cc: 'CZ', city: 'Prague', from: '2027-03-03', to: '2027-04-13', name: 'Spectaculare festival', kind: 'Concert', genre: 'Electronic and audiovisual', tags: ['Nightlife', 'Art'], note: 'Concerts mixing music and visuals at venues around the city.' },
