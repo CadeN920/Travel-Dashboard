@@ -78,79 +78,40 @@
 
   <p id="view-banner" class="view-banner" hidden>Loading trip…</p>
 
-  <!-- Home: the at-a-glance dashboard -->
-  <section id="view-home" class="view">
-    <section class="hero">
-      <div class="hero-card">
-        <div class="hero-top">
-          <div>
-            <p id="hero-eyebrow" class="eyebrow"></p>
-            <h1 id="trip-name">My Trip</h1>
-            <p id="trip-dates" class="muted"></p>
-          </div>
-          <div class="countdown">
-            <span id="countdown-num" class="countdown-num"></span>
-            <span id="countdown-label" class="countdown-label"></span>
-          </div>
+  <!-- Home: where you are, what's next, what needs doing. Before the trip it
+       counts down; during it follows you; after it, it's the memory book. -->
+  <section id="view-home" class="view home">
+    <div class="home-top">
+      <section id="home-hero" class="home-hero photo">
+        <img id="home-photo" alt="" />
+        <div class="hero-shade"></div>
+        <div class="hero-in">
+          <p id="hero-eyebrow" class="eyebrow"></p>
+          <h1 id="trip-name">My Trip</h1>
+          <p id="trip-dates" class="hero-sub"></p>
+          <p id="home-weather" class="hero-weather" hidden></p>
+          <div id="home-legs" class="legs-bar" aria-hidden="true"></div>
+          <div id="home-counts" class="hero-counts"></div>
         </div>
-        <div id="trip-timeline" class="trip-timeline" aria-hidden="true"></div>
-        <p id="progress-label" class="muted progress-label"></p>
-      </div>
-    </section>
+      </section>
+      <section class="home-map card flush">
+        <div id="home-map" class="atlas" aria-label="Route map"></div>
+        <button class="map-open link" data-goto="trip">Open Trip →</button>
+      </section>
+    </div>
 
-    <button id="quiz-banner" class="quiz-banner" data-goto="profile" hidden>
-      <span class="quiz-emoji"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 1.8 4.7 4.7 1.8-4.7 1.8L12 16l-1.8-4.7-4.7-1.8 4.7-1.8z"/><path d="m19 15 .8 2.2 2.2.8-2.2.8L19 21l-.8-2.2-2.2-.8 2.2-.8z"/></svg></span>
-      <span><strong>Personalize your trip.</strong> Take the 1-minute travel quiz so recommendations fit how you like to travel.</span>
-      <span class="quiz-arrow">→</span>
-    </button>
-
-    <section id="next-up" class="next-up" hidden></section>
-
-    <section id="gauges" class="gauges" aria-label="Trip at a glance"></section>
-
-    <div class="dash-grid">
-      <section class="card span-6">
-        <div class="card-head">
-          <h2>Needs attention</h2>
-          <button class="link" data-goto="todos">All to-dos →</button>
-        </div>
+    <div class="home-cols">
+      <section class="card home-next">
+        <div class="card-head"><h2>Next</h2></div>
+        <div id="home-next"></div>
+      </section>
+      <section class="card home-todo owner-only">
+        <div class="card-head"><h2 id="home-todo-title">To-Do</h2><button class="link" data-goto="todos">All →</button></div>
         <ul id="attention-list" class="task-list"></ul>
       </section>
-      <section class="card span-6">
-        <div class="card-head">
-          <h2>Coming up</h2>
-          <button class="link" data-goto="trip">Open map →</button>
-        </div>
-        <ul id="upcoming-list" class="upcoming-list"></ul>
-      </section>
-      <section class="card span-7">
-        <div class="card-head">
-          <h2>Nights per month</h2>
-          <span id="nights-total" class="muted card-note"></span>
-        </div>
-        <div id="chart-months" class="chart"></div>
-      </section>
-      <section class="card span-5">
-        <div class="card-head">
-          <h2 id="cal-title">Calendar</h2>
-          <div class="cal-nav">
-            <button id="cal-prev" class="ghost cal-btn" aria-label="Previous month">‹</button>
-            <button id="cal-next" class="ghost cal-btn" aria-label="Next month">›</button>
-          </div>
-        </div>
-        <div id="calendar" class="calendar"></div>
-        <p id="cal-key" class="muted progress-label cal-key"></p>
-      </section>
-      <section class="card span-7">
-        <div class="card-head">
-          <h2>Nights by country</h2>
-          <span id="country-key" class="muted progress-label"></span>
-        </div>
-        <div id="chart-countries" class="bars"></div>
-      </section>
-      <section class="card span-5">
-        <div class="card-head"><h2>At a glance</h2></div>
-        <div class="stats" id="stats"></div>
+      <section class="card home-sofar">
+        <div class="card-head"><h2 id="home-sofar-title">So far</h2><button class="link" data-goto="scrapbook">Scrapbook →</button></div>
+        <div id="home-sofar" class="sofar-strip"></div>
       </section>
     </div>
   </section>
@@ -434,17 +395,17 @@
 
   <!-- Add / edit stop -->
   <div id="chart-tip" class="chart-tip" role="tooltip" hidden></div>
-  <!-- Shared neon gradients for the ring gauges and charts. -->
+  <!-- Shared fills for the ring gauges (pine green; amber for warnings). -->
   <svg width="0" height="0" class="svg-defs" aria-hidden="true" focusable="false">
     <defs>
       <linearGradient id="neon-grad" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="#ff4fd8" /><stop offset=".5" stop-color="#8b5cf6" /><stop offset="1" stop-color="#22d3ee" />
+        <stop offset="0" stop-color="#4fae86" /><stop offset="1" stop-color="#4fae86" />
       </linearGradient>
       <linearGradient id="warn-grad" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="#ffb020" /><stop offset="1" stop-color="#ff5c7a" />
+        <stop offset="0" stop-color="#e6b35c" /><stop offset="1" stop-color="#e6b35c" />
       </linearGradient>
       <linearGradient id="area-grad" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0" stop-color="#c04dff" stop-opacity=".45" /><stop offset="1" stop-color="#c04dff" stop-opacity="0" />
+        <stop offset="0" stop-color="#4fae86" stop-opacity=".35" /><stop offset="1" stop-color="#4fae86" stop-opacity="0" />
       </linearGradient>
     </defs>
   </svg>
@@ -825,7 +786,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"
           integrity="sha384-TcHRA3zBbn+Lexh5n+Oil4guNPOS3rjNDpGRAN46u/s/mB2IZ50ceC6TYDU2yvgK" crossorigin="anonymous"></script>
   <script src="config.js"></script>
-  <script src="app.js?v=27"></script>
   <script src="atlas.js?v=27"></script>
+  <script src="app.js?v=27"></script>
 </body>
 </html>

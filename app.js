@@ -577,93 +577,9 @@ function highlight(id) {
 
 // ---------- header, progress, stats ----------
 
+// The Home hero is drawn by renderHome (see the Home section).
 function renderHeader() {
-  const { name, start, end } = state.trip;
-  $('#trip-name').textContent = name;
-  $('#trip-dates').textContent = `${fmtDate(start)} – ${fmtDate(end)} · ${daysBetween(start, end)} days`;
-  document.title = `${name} · Open Atlas`;
-
-  const total = daysBetween(start, end);
-  const elapsed = daysBetween(start, toISO(today()));
-  const plural = (n) => `${n} day${n === 1 ? '' : 's'}`;
-  // Under the timeline: a color key for the regions on this trip, plus days left once you're traveling.
-  const regions = CONTINENTS.filter((c) => sortedStops().some((s) => s.continent === c));
-  const left = elapsed >= 0 && elapsed < total ? `<span>${plural(total - elapsed - 1)} to go</span>` : '';
-  $('#progress-label').innerHTML = regions.map((c) => `<span class="key ${c}">${c}</span>`).join('') + left;
-
-  // Big countdown on the right of the header.
-  const [num, label] = elapsed < 0 ? [-elapsed, elapsed === -1 ? 'day to go' : 'days to go']
-    : elapsed >= total ? ['Done', 'trip complete']
-    : [`Day ${elapsed + 1}`, `of ${total}`];
-  $('#countdown-num').textContent = num;
-  $('#countdown-label').textContent = label;
-  const now = sortedStops().find((s) => stopStatus(s) === 'current');
-  const next = sortedStops().find((s) => stopStatus(s) === 'upcoming');
-  $('#hero-eyebrow').innerHTML = now ? `Now in ${flagFor(now)}${escapeHTML(now.name)}`
-    : next ? `First stop · ${flagFor(next)}${escapeHTML(next.name)}` : 'Your trip';
-  renderTimeline();
-}
-
-// The whole trip as one bar: a colored segment per stop (by region), month
-// markers underneath, and a line for today.
-function renderTimeline() {
-  const { start, end } = state.trip;
-  const total = Math.max(1, daysBetween(start, end));
-  const pos = (day) => Math.min(100, Math.max(0, (daysBetween(start, day) / total) * 100));
-  const t = toISO(today());
-  const segments = sortedStops().map((s) => {
-    const left = pos(s.arrive);
-    const width = Math.max(0.6, pos(s.depart) - left);
-    const cls = [s.continent, s.depart <= t && 'past', stopStatus(s) === 'current' && 'current'].filter(Boolean).join(' ');
-    return `<span class="seg ${cls}" style="left:${left}%;width:${width}%"
-      title="${escapeHTML(s.name)} · ${fmtDate(s.arrive)} – ${fmtDate(s.depart)}"></span>`;
-  }).join('');
-  const todayLine = t >= start && t <= end ? `<span class="today" style="left:${pos(t)}%"></span>` : '';
-  const ticks = [];
-  let [y, m] = start.split('-').map(Number);
-  for (;;) {
-    const first = `${y}-${String(m).padStart(2, '0')}-01`;
-    if (first > end) break;
-    const month = parseDate(first).toLocaleDateString(undefined, { month: 'short' });
-    if (first >= start) ticks.push(`<span class="tick" style="left:${pos(first)}%">${month}</span>`);
-    // Label the month the trip starts in, unless the next month's label would sit right on top of it.
-    else if (pos(`${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}-01`) > 8) {
-      ticks.push(`<span class="tick start" style="left:0">${month}</span>`);
-    }
-    [y, m] = m === 12 ? [y + 1, 1] : [y, m + 1];
-  }
-  $('#trip-timeline').innerHTML = `<div class="track">${segments}${todayLine}</div><div class="ticks">${ticks.join('')}</div>`;
-}
-
-function routeKm(stops) {
-  const home = state.trip.home;
-  const route = home && stops.length ? [home, ...stops, home] : stops;
-  let km = 0;
-  for (let i = 1; i < route.length; i++) km += haversine(route[i - 1], route[i]);
-  return km;
-}
-
-function renderStats() {
-  const stops = sortedStops();
-  const countries = new Set(stops.map((s) => s.country.trim().toLowerCase()));
-  const nights = stops.reduce((n, s) => n + Math.max(daysBetween(s.arrive, s.depart), 0), 0);
-  const rated = stops.filter((s) => s.rating > 0);
-  const fav = rated.sort((a, b) => b.rating - a.rating)[0];
-
-  const tiles = [
-    [stops.length, 'Stops'],
-    [countries.size, 'Countries'],
-    [new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(routeKm(stops)) + ' km', 'Distance'],
-    [nights, 'Nights planned'],
-    ideaStops().length && [ideaStops().length, 'Ideas to plan'],
-    !readOnly && stops.length && (state.money.sheet?.kind === 'overview' && state.money.sheet.totals.budget != null
-      ? [usdShort(state.money.sheet.totals.budget), 'Trip budget']
-      : [usdShort(tripEstimate().total), 'Est. trip cost']),
-    fav && [escapeHTML(fav.name), 'Top rated'],
-  ].filter(Boolean);
-  $('#stats').innerHTML = tiles
-    .map(([v, l]) => `<div class="stat"><div class="value">${v}</div><div class="label">${l}</div></div>`)
-    .join('');
+  document.title = `${state.trip.name} · Open Atlas`;
 }
 
 // ---------- itinerary list ----------
@@ -860,8 +776,6 @@ document.querySelectorAll('#filters .chip').forEach((chip) =>
 
 function render(fit = false) {
   renderHeader();
-  renderNextUp();
-  renderStats();
   renderList();
   renderBookings();
   renderTodos();
@@ -919,31 +833,6 @@ function autoStopId(type, start, end) {
   const match = (transport && stops.find((s) => s.arrive === day)) ||
     stops.find((s) => s.arrive <= day && day < s.depart);
   return match?.id ?? '';
-}
-
-function renderNextUp() {
-  const now = nowLocal();
-  const list = sortedBookings();
-  const staying = list.find((b) => b.type === 'stay' && b.start <= now && now < (b.end || b.start));
-  const next = list.find((b) => b.start > now);
-  const card = (label, b, when) => `
-    <button type="button" class="next-card" data-booking="${b.id}">
-      <span class="next-label">${label}</span>
-      <span class="next-title">${bookingIcon(b)} ${escapeHTML(b.title)}</span>
-      <span class="muted">${when}${b.confirmation ? ` · Conf. <span class="conf">${escapeHTML(b.confirmation)}</span>` : ''}</span>
-    </button>`;
-  const parts = [];
-  if (staying) parts.push(card('Staying at', staying, `until ${fmtDateTime(staying.end)}`));
-  if (next) {
-    const days = daysBetween(toISO(today()), next.start.slice(0, 10));
-    const soon = days <= 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`;
-    parts.push(card('Next up', next, `${fmtDateTime(next.start)} · ${soon}`));
-  }
-  const el = $('#next-up');
-  el.innerHTML = parts.join('');
-  el.hidden = !parts.length;
-  el.querySelectorAll('.next-card').forEach((c) =>
-    c.addEventListener('click', () => showBooking(c.dataset.booking)));
 }
 
 function bookingItem(b) {
@@ -1018,6 +907,7 @@ function showView(name) {
   if (name === 'budget') refreshRates();
   if (name === 'planner') renderPlanner();
   if (name === 'scrapbook' && typeof renderScrapbook === 'function') renderScrapbook();
+  if (name === 'home') drawHomeMap();
 }
 // The URL hash remembers the tab (#trip, #todos, …) so back/forward and refresh work.
 function goTo(name) {
@@ -1297,47 +1187,182 @@ function renderTodos() {
 }
 
 // ---------- Home ----------
+//
+// One screen that follows the trip:
+// - Before (until the first day): a countdown, the prep list, the first stops.
+// - During: a photo card for the leg you're on (weather in °F, a bar of the
+//   legs, three counts), the route map, then Next, To-Do and So far.
+// - After: the same card says the trip is complete (the memory book comes later).
 
-function renderHome() {
-  const attention = $('#attention-list');
-  attention.innerHTML = '';
-  const open = openTodos();
-  open.slice(0, 5).forEach((x) => attention.appendChild(todoItem(x, { compact: true })));
-  if (!open.length) attention.innerHTML = '<li class="empty">Nothing needs attention right now.</li>';
-  else if (open.length > 5) {
-    const more = document.createElement('li');
-    more.innerHTML = `<button class="link" data-goto="todos">+ ${open.length - 5} more</button>`;
-    attention.appendChild(more);
-  }
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
-  const t = toISO(today());
-  const upcoming = sortedStops().filter((s) => s.depart > t).slice(0, 4);
-  const list = $('#upcoming-list');
-  list.innerHTML = upcoming.length ? '' : '<li class="empty">No upcoming stops.</li>';
-  upcoming.forEach((s) => {
-    const n = sortedStops().indexOf(s) + 1;
-    const status = stopStatus(s);
-    const li = document.createElement('li');
-    li.className = `upcoming ${s.continent}`;
-    li.innerHTML = `
-      <span class="num">${n}</span>
-      <span class="up-body">
-        <span class="up-title">${flagFor(s)}${escapeHTML(s.name)}${status === 'current' ? '<span class="badge">Now</span>' : ''}</span>
-        <span class="muted">${fmtDate(s.arrive)} → ${fmtDate(s.depart)} · ${daysBetween(s.arrive, s.depart)} nights${s.status === 'booked' ? ' · Booked' : ''}${wishlistFor(s.id).length ? ` · ★ ${wishlistFor(s.id).length} saved` : ''}</span>
-      </span>
-      <span class="up-when muted">${status === 'current' ? '' : `in ${daysBetween(t, s.arrive)}d`}</span>`;
-    li.addEventListener('click', () => showStop(s.id));
-    list.appendChild(li);
+// The trip's legs in order: [{ name, title, stops, start, end }].
+function tripLegs() {
+  const legs = [];
+  sortedStops().forEach((s) => {
+    const name = s.leg || 'Trip';
+    let leg = legs.find((l) => l.name === name);
+    if (!leg) legs.push(leg = { name, stops: [] });
+    leg.stops.push(s);
   });
-
-  $('#quiz-banner').hidden = readOnly || profileAnswered() > 0;
-  renderGauges();
-  renderMonthChart();
-  renderCountryBars();
-  renderCalendar();
+  legs.forEach((l) => {
+    l.title = l.name.includes('·') ? l.name.split('·').slice(1).join('·').trim() : l.name;
+    l.start = l.stops[0].arrive;
+    l.end = l.stops.at(-1).depart;
+  });
+  return legs;
 }
 
-// ---------- Home dashboard: ring gauges, charts and calendar ----------
+function homePhase() {
+  const t = toISO(today());
+  if (t < state.trip.start) return 'before';
+  if (t > state.trip.end) return 'after';
+  return 'during';
+}
+
+function renderHome() {
+  const t = toISO(today());
+  const stops = sortedStops();
+  const legs = tripLegs();
+  const phase = homePhase();
+  const { start, end } = state.trip;
+  const total = Math.max(1, daysBetween(start, end));
+  const day = Math.min(total, daysBetween(start, t) + 1);
+  const current = stops.find((s) => stopStatus(s) === 'current');
+  const next = stops.find((s) => s.arrive > t);
+  const focus = current || next || stops[0];
+  const legIdx = Math.max(0, legs.findIndex((l) => l.name === focus?.leg));
+  const leg = legs[legIdx];
+
+  // ----- hero card -----
+  const eyebrow = $('#hero-eyebrow');
+  const title = $('#trip-name');
+  const sub = $('#trip-dates');
+  if (phase === 'before') {
+    const left = daysBetween(t, start);
+    eyebrow.textContent = `Starts ${fmtDate(start)}${stops[0] ? ` in ${stops[0].name}` : ''}`;
+    title.textContent = state.trip.name;
+    sub.innerHTML = `<span class="cd"><b>${left}</b> ${left === 1 ? 'day' : 'days'} to go</span>`;
+  } else if (phase === 'after') {
+    eyebrow.textContent = 'Trip complete';
+    title.textContent = state.trip.name;
+    sub.textContent = `${fmtDate(start)} – ${fmtDate(end)} · ${total} days`;
+  } else {
+    eyebrow.textContent = legs.length > 1 ? `Leg ${legIdx + 1} of ${legs.length} · Day ${day} of ${total}` : `Day ${day} of ${total}`;
+    title.textContent = leg?.title || state.trip.name;
+    if (current) {
+      const nightsLeft = Math.max(0, daysBetween(t, current.depart));
+      sub.textContent = `Now in ${current.name} · ${nightsLeft === 0 ? 'leaving today' : `${plural(nightsLeft, 'night')} left`}`;
+    } else sub.textContent = next ? `On the way to ${next.name}` : '';
+  }
+
+  // Photo: the city you're in, else the next one.
+  const photoStop = phase === 'before' ? stops[0] : focus;
+  const img = $('#home-photo');
+  if (photoStop) Atlas.setPhoto(img, photoStop, 1280);
+
+  // Weather line (°F), for where you are now.
+  const wx = $('#home-weather');
+  wx.hidden = true;
+  const wxStop = phase === 'during' ? (current || next) : null;
+  if (wxStop) {
+    Atlas.weather(wxStop).then((w) => {
+      if (!w) return;
+      const time = w.offset != null ? ` · ${localTime(w.offset)}` : '';
+      wx.innerHTML = `<span class="dot"></span>${escapeHTML(wxStop.name)} · ${w.temp}°F · ${escapeHTML(w.text)}${time}`;
+      wx.hidden = false;
+    });
+  }
+
+  // Legs bar: one segment per leg, sized by days, filled as far as you've gone.
+  const legsBar = $('#home-legs');
+  if (legs.length > 1 && phase !== 'before') {
+    legsBar.innerHTML = legs.map((l, i) => {
+      const len = Math.max(1, daysBetween(l.start, l.end));
+      const done = Math.min(1, Math.max(0, daysBetween(l.start, t) / len));
+      const label = i === legIdx && phase === 'during' ? `Leg ${i + 1} · ${escapeHTML(l.title)}` : `Leg ${i + 1}`;
+      return `<div class="leg-seg${i === legIdx && phase === 'during' ? ' now' : ''}" style="flex:${len}">
+        <span class="bar"><span style="width:${(done * 100).toFixed(1)}%"></span></span><span class="leg-name">${label}</span></div>`;
+    }).join('');
+    legsBar.hidden = false;
+  } else legsBar.hidden = true;
+
+  // Three counts.
+  const countries = [...new Set(stops.map((s) => s.country.trim().toLowerCase()))];
+  const beenStops = stops.filter((s) => s.arrive <= t);
+  const beenCountries = new Set(beenStops.map((s) => s.country.trim().toLowerCase()));
+  const counts = phase === 'before'
+    ? [[total, 'days'], [countries.length, plural(countries.length, 'country').replace(/^\d+ /, '').replace('countrys', 'countries')], [stops.length, 'cities']]
+    : [[phase === 'after' ? total : day, `of ${total} days`], [beenCountries.size, `of ${countries.length} countries`], [beenStops.length, `of ${stops.length} cities`]];
+  $('#home-counts').innerHTML = counts.map(([n, l]) => `<div class="count"><b>${n}</b><span>${l}</span></div>`).join('');
+
+  // ----- map -----
+  drawHomeMap();
+
+  // ----- Next -----
+  const nextEl = $('#home-next');
+  if (next) {
+    const days = daysBetween(t, next.arrive);
+    const bookedTravel = sortedBookings().find((b) => b.stopId === next.id && b.type !== 'stay');
+    const how = bookedTravel ? `${escapeHTML(bookedTravel.title)}` : escapeHTML(next.transport || '');
+    const status = next.status === 'booked' ? '<span class="st booked">Booked</span>' : '<span class="st open">Not booked yet</span>';
+    nextEl.innerHTML = `<button type="button" class="next-row" data-stop="${next.id}">
+      <span class="thumb photo"><img alt="" /></span>
+      <span class="next-body"><span class="next-city">${escapeHTML(next.name)}</span>
+        <span class="muted">${parseDate(next.arrive).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}${how ? ` · ${how}` : ''} · ${status}</span></span>
+      <span class="in-pill">${days <= 0 ? 'Today' : days === 1 ? 'Tomorrow' : `${days} days`}</span></button>`;
+    Atlas.setPhoto(nextEl.querySelector('img'), next, 330);
+    nextEl.querySelector('.next-row').addEventListener('click', () => showStop(next.id));
+  } else {
+    nextEl.innerHTML = `<p class="empty">${phase === 'after' ? 'Welcome home.' : 'No more stops planned.'}</p>`;
+  }
+
+  // ----- To-Do -----
+  const attention = $('#attention-list');
+  attention.innerHTML = '';
+  if (!readOnly) {
+    const open = openTodos();
+    $('#home-todo-title').innerHTML = phase === 'before' ? `Before you go <span class="n">${open.length}</span>` : `To-Do <span class="n">${open.length}</span>`;
+    open.slice(0, 3).forEach((x) => attention.appendChild(todoItem(x, { compact: true })));
+    if (!open.length) attention.innerHTML = '<li class="empty">All caught up.</li>';
+  }
+
+  // ----- So far (or the first stops, before the trip) -----
+  const sofar = $('#home-sofar');
+  const shown = phase === 'before' ? stops.slice(0, 4) : [...beenStops.slice(-3), ...stops.filter((s) => s.arrive > t).slice(0, 1)];
+  $('#home-sofar-title').textContent = phase === 'before' ? 'First stops' : 'So far';
+  sofar.innerHTML = shown.map((s) => {
+    const been = s.arrive <= t;
+    return `<button type="button" class="tile photo${been || phase === 'before' ? '' : ' ahead'}" data-stop="${s.id}">
+      ${been || phase === 'before' ? '<img alt="" />' : ''}<span class="tile-name">${escapeHTML(s.name)}</span></button>`;
+  }).join('') || '<p class="empty">Your cities will show up here.</p>';
+  sofar.querySelectorAll('.tile').forEach((el) => {
+    const s = stops.find((x) => x.id === el.dataset.stop);
+    const im = el.querySelector('img');
+    if (im) Atlas.setPhoto(im, s, 330);
+    el.addEventListener('click', () => showStop(s.id));
+  });
+}
+
+// Local time at a place, from its UTC offset in seconds.
+function localTime(offsetSec) {
+  const d = new Date(Date.now() + offsetSec * 1000);
+  return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }).toLowerCase();
+}
+
+function drawHomeMap() {
+  if ($('#view-home').hidden) return;
+  Atlas.draw($('#home-map'), { focus: homePhase() === 'during' ? 'leg' : 'trip', compact: true, onCity: showStop });
+}
+
+// Redraw the Home map when its box changes size (rotation, window resize).
+let homeMapW = 0;
+new ResizeObserver(([e]) => {
+  const w = Math.round(e.contentRect.width);
+  if (w && w !== homeMapW) { homeMapW = w; drawHomeMap(); }
+}).observe($('#home-map'));
+
+// ---------- shared helpers: nights, months, rings, tooltips ----------
 
 // Each night of the trip mapped to the stop you sleep at that night.
 function nightMap() {
@@ -1371,48 +1396,6 @@ function ring(pct, tone) {
   return `<svg class="ring" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="${r}" class="ring-track"/>${arc}</svg>`;
 }
 
-function renderGauges() {
-  const { start, end } = state.trip;
-  const total = Math.max(1, daysBetween(start, end));
-  const elapsed = daysBetween(start, toISO(today()));
-  const stops = sortedStops();
-  const share = (a, b) => (b ? a / b : 0);
-  const pct = (p) => `${Math.round(p * 100)}<small>%</small>`;
-  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-  const gauge = ({ label, p, value, sub, tone = '', goto = '' }) => `
-    <${goto ? `button data-goto="${goto}"` : 'div'} class="gauge ${tone}">
-      <span class="gauge-ring">${ring(p, tone)}<span class="gauge-value">${value}</span></span>
-      <span class="gauge-text"><span class="gauge-label">${label}</span><span class="gauge-sub">${sub}</span></span>
-    </${goto ? 'button' : 'div'}>`;
-
-  const tripP = Math.max(0, Math.min(1, elapsed / total));
-  const cards = [{
-    label: 'Trip progress', p: tripP, value: pct(tripP), goto: 'trip',
-    sub: elapsed < 0 ? `Starts in ${plural(-elapsed, 'day')}` : elapsed >= total ? 'Trip complete' : `Day ${elapsed + 1} of ${total}`,
-  }];
-  if (stops.length) {
-    const booked = stops.filter((s) => s.status === 'booked').length;
-    cards.push({ label: 'Stops booked', p: share(booked, stops.length), value: pct(share(booked, stops.length)),
-      sub: `${booked} of ${plural(stops.length, 'stop')}`, goto: 'trip' });
-  }
-  const sch = schengenStatus();
-  if (sch) {
-    const left = 90 - sch.max;
-    cards.push({ label: 'Schengen days', p: sch.max / 90, value: `${sch.max}<small>/90</small>`,
-      tone: left < 10 ? 'warn' : '', goto: readOnly ? '' : 'todos',
-      sub: left < 0 ? `${plural(-left, 'day')} over the limit` : left < 10 ? `Only ${plural(left, 'day')} to spare` : `${plural(left, 'day')} to spare` });
-  }
-  if (!readOnly) {
-    const all = allTodos();
-    const done = all.filter((x) => x.done).length;
-    if (all.length) {
-      cards.push({ label: 'To-dos done', p: share(done, all.length), value: pct(share(done, all.length)),
-        sub: `${done} of ${all.length} done`, goto: 'todos' });
-    }
-  }
-  $('#gauges').innerHTML = cards.map(gauge).join('');
-}
-
 // Shared hover tooltip for the charts and calendar.
 const chartTip = $('#chart-tip');
 function showTip(e, html) {
@@ -1428,169 +1411,6 @@ function showTip(e, html) {
 }
 const hideTip = () => { chartTip.hidden = true; };
 const stopNames = (stops) => [...new Set(stops)].map((s) => `${flagFor(s)}${escapeHTML(s.name)}`).join(', ');
-
-let monthData = [];
-function renderMonthChart() {
-  const el = $('#chart-months');
-  const nights = nightMap();
-  monthData = tripMonths().map((m) => {
-    const list = [...nights].filter(([d]) => d.startsWith(m.key));
-    return { ...m, n: list.length, stops: list.map(([, s]) => s) };
-  });
-  const totalNights = monthData.reduce((n, m) => n + m.n, 0);
-  $('#nights-total').textContent = totalNights ? `${totalNights} nights planned` : '';
-  if (!totalNights) {
-    el.innerHTML = '<p class="empty">Add stops with dates to see your nights by month.</p>';
-    return;
-  }
-  const W = Math.max(260, el.clientWidth || 560);
-  const H = 250;
-  const pad = { l: 30, r: 14, t: 22, b: 26 };
-  const yMax = Math.max(10, Math.ceil(Math.max(...monthData.map((m) => m.n)) / 10) * 10);
-  const n = monthData.length;
-  const x = (i) => (n === 1 ? (W + pad.l - pad.r) / 2 : pad.l + 8 + (i * (W - pad.l - pad.r - 16)) / (n - 1));
-  const y = (v) => pad.t + (1 - v / yMax) * (H - pad.t - pad.b);
-  const pts = monthData.map((m, i) => [x(i), y(m.n)]);
-  // Smooth curve that never overshoots: horizontal control points halfway between months.
-  let line = `M${pts[0][0]},${pts[0][1]}`;
-  for (let i = 1; i < pts.length; i++) {
-    const mx = (pts[i - 1][0] + pts[i][0]) / 2;
-    line += ` C${mx},${pts[i - 1][1]} ${mx},${pts[i][1]} ${pts[i][0]},${pts[i][1]}`;
-  }
-  const base = y(0);
-  const area = `${line} L${pts.at(-1)[0]},${base} L${pts[0][0]},${base} Z`;
-  const grid = [0, yMax / 2, yMax].map((v) => `
-    <line class="grid" x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}"/>
-    <text class="axis" x="${pad.l - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('');
-  const every = n > 8 ? 2 : 1;
-  const labels = monthData.map((m, i) => (i % every ? '' : `<text class="axis" x="${x(i)}" y="${H - 6}" text-anchor="middle">${m.date.toLocaleDateString(undefined, { month: 'short' })}</text>`)).join('');
-  const peak = monthData.reduce((b, m, i) => (m.n > monthData[b].n ? i : b), 0);
-  const colW = n === 1 ? W : (W - pad.l - pad.r) / (n - 1);
-  const hits = monthData.map((m, i) => `<rect class="hit" data-i="${i}" x="${x(i) - colW / 2}" y="0" width="${colW}" height="${H}"/>`).join('');
-  el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Nights per month">
-    <defs><linearGradient id="line-grad-live" gradientUnits="userSpaceOnUse" x1="${pad.l}" y1="0" x2="${W - pad.r}" y2="0">
-      <stop offset="0" stop-color="#ff4fd8"/><stop offset=".55" stop-color="#a855f7"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>
-    ${grid}
-    <path class="area" d="${area}" fill="url(#area-grad)"/>
-    <path class="line" d="${line}" stroke="url(#line-grad-live)"/>
-    <line class="crosshair" x1="0" x2="0" y1="${pad.t - 6}" y2="${base}" hidden/>
-    ${pts.map(([px, py], i) => `<circle class="dot" data-dot="${i}" cx="${px}" cy="${py}" r="4.5"/>`).join('')}
-    <text class="peak" x="${pts[peak][0]}" y="${pts[peak][1] - 11}" text-anchor="middle">${monthData[peak].n}</text>
-    ${labels}${hits}
-  </svg>`;
-}
-
-$('#chart-months').addEventListener('pointermove', (e) => {
-  const hit = e.target.closest('.hit');
-  const svg = $('#chart-months svg');
-  if (!hit || !svg) return hideTip();
-  const i = Number(hit.dataset.i);
-  const m = monthData[i];
-  const dot = svg.querySelector(`[data-dot="${i}"]`);
-  const cross = svg.querySelector('.crosshair');
-  cross.removeAttribute('hidden');
-  cross.setAttribute('x1', dot.getAttribute('cx'));
-  cross.setAttribute('x2', dot.getAttribute('cx'));
-  svg.querySelectorAll('.dot').forEach((d) => d.classList.toggle('on', d === dot));
-  showTip(e, `<strong>${m.date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</strong>
-    <span>${m.n} night${m.n === 1 ? '' : 's'}</span>${m.stops.length ? `<span class="tip-sub">${stopNames(m.stops)}</span>` : ''}`);
-});
-$('#chart-months').addEventListener('pointerleave', () => {
-  hideTip();
-  $('#chart-months .crosshair')?.setAttribute('hidden', '');
-  document.querySelectorAll('#chart-months .dot.on').forEach((d) => d.classList.remove('on'));
-});
-new ResizeObserver(() => { if (!$('#view-home').hidden) renderMonthChart(); }).observe($('#chart-months'));
-
-const regionKey = (regions) => regions.map((c) => `<span class="key ${c}">${c}</span>`).join('');
-
-let countryRows = [];
-function renderCountryBars() {
-  const byCountry = new Map();
-  sortedStops().forEach((s) => {
-    const name = s.country.trim() || 'Unknown';
-    const row = byCountry.get(name.toLowerCase()) ?? { name, stop: s, nights: 0, stops: [] };
-    row.nights += Math.max(0, daysBetween(s.arrive, s.depart));
-    row.stops.push(s);
-    byCountry.set(name.toLowerCase(), row);
-  });
-  let rows = [...byCountry.values()].filter((r) => r.nights > 0).sort((a, b) => b.nights - a.nights);
-  // Show the top countries; the rest become one line of text instead of a giant bar.
-  const rest = rows.length > 8 ? rows.slice(7) : [];
-  if (rest.length) rows = rows.slice(0, 7);
-  countryRows = rows;
-  const max = Math.max(1, ...rows.map((r) => r.nights));
-  $('#country-key').innerHTML = regionKey(CONTINENTS.filter((c) => rows.some((r) => r.stop?.continent === c)));
-  $('#chart-countries').innerHTML = rows.length
-    ? rows.map((r, i) => `
-      <div class="bar-row" data-i="${i}">
-        <span class="bar-label">${r.other ? '' : flagFor(r.stop)}${escapeHTML(r.name)}</span>
-        <span class="bar-track"><span class="bar ${r.other ? 'other' : r.stop.continent}" style="width:${(r.nights / max) * 100}%"></span></span>
-        <span class="bar-value">${r.nights}</span>
-      </div>`).join('') + (rest.length
-      ? `<p class="muted bars-more">+ ${rest.length} more countries · ${rest.reduce((n, r) => n + r.nights, 0)} nights (${rest.map((r) => escapeHTML(r.name)).join(', ')})</p>` : '')
-    : '<p class="empty">No nights planned yet.</p>';
-}
-$('#chart-countries').addEventListener('pointermove', (e) => {
-  const row = e.target.closest('.bar-row');
-  if (!row) return hideTip();
-  const r = countryRows[Number(row.dataset.i)];
-  showTip(e, `<strong>${r.other ? '' : flagFor(r.stop)}${escapeHTML(r.name)}</strong>
-    <span>${r.nights} night${r.nights === 1 ? '' : 's'}${r.other ? '' : ` · ${r.stop.continent}`}</span>
-    <span class="tip-sub">${stopNames(r.stops)}</span>`);
-});
-$('#chart-countries').addEventListener('pointerleave', hideTip);
-
-let calMonth = null; // 'YYYY-MM' shown in the calendar
-function renderCalendar() {
-  const months = tripMonths();
-  const t = toISO(today());
-  if (!months.some((m) => m.key === calMonth)) {
-    calMonth = (months.find((m) => t.startsWith(m.key)) ?? (t < state.trip.start ? months[0] : months.at(-1)))?.key;
-  }
-  const i = months.findIndex((m) => m.key === calMonth);
-  if (i < 0) return;
-  const { date } = months[i];
-  $('#cal-title').textContent = date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-  $('#cal-prev').disabled = i === 0;
-  $('#cal-next').disabled = i === months.length - 1;
-
-  const nights = nightMap();
-  const lead = (date.getDay() + 6) % 7; // weeks start on Monday
-  const days = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-  const head = ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d) => `<span class="cal-dow">${d}</span>`).join('');
-  const cells = Array.from({ length: lead }, () => '<span></span>');
-  for (let d = 1; d <= days; d++) {
-    const iso = `${calMonth}-${String(d).padStart(2, '0')}`;
-    const s = nights.get(iso);
-    const prev = nights.get(daysBefore(iso, 1));
-    const inTrip = iso >= state.trip.start && iso <= state.trip.end;
-    const cls = ['cal-day', s?.continent, s && 'stay', !s && inTrip && 'trip', iso === t && 'today', s && prev && prev !== s && 'move', s && iso < t && 'past']
-      .filter(Boolean).join(' ');
-    cells.push(`<button class="${cls}" data-day="${iso}"${s ? '' : ' tabindex="-1"'}>${d}</button>`);
-  }
-  $('#calendar').innerHTML = head + cells.join('');
-  const regions = CONTINENTS.filter((c) => [...nights.values()].some((s) => s.continent === c && s.arrive.slice(0, 7) <= calMonth && s.depart.slice(0, 7) >= calMonth));
-  $('#cal-key').innerHTML = `${regionKey(regions)}<span class="key move">Travel day</span>`;
-}
-$('#cal-prev').addEventListener('click', () => { const m = tripMonths(); calMonth = m[Math.max(0, m.findIndex((x) => x.key === calMonth) - 1)].key; renderCalendar(); });
-$('#cal-next').addEventListener('click', () => { const m = tripMonths(); calMonth = m[Math.min(m.length - 1, m.findIndex((x) => x.key === calMonth) + 1)].key; renderCalendar(); });
-$('#calendar').addEventListener('click', (e) => {
-  const day = e.target.closest('.cal-day')?.dataset.day;
-  const s = day && nightMap().get(day);
-  if (s) { hideTip(); showStop(s.id); }
-});
-$('#calendar').addEventListener('pointermove', (e) => {
-  const day = e.target.closest('.cal-day')?.dataset.day;
-  if (!day) return hideTip();
-  const nights = nightMap();
-  const s = nights.get(day);
-  const prev = nights.get(daysBefore(day, 1));
-  const when = parseDate(day).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-  showTip(e, `<strong>${when}</strong>${s ? `<span>${prev && prev !== s ? `${flagFor(prev)}${escapeHTML(prev.name)} → ` : ''}${flagFor(s)}${escapeHTML(s.name)}</span>`
-    : `<span class="tip-sub">${day >= state.trip.start && day <= state.trip.end ? 'Travel / no stay planned' : 'Outside the trip'}</span>`}`);
-});
-$('#calendar').addEventListener('pointerleave', hideTip);
 
 // ---------- Budget: a predicted trip cost, plus what you actually spend ----------
 //
