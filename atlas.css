@@ -307,3 +307,117 @@ dialog::backdrop { background: rgba(4, 7, 6, .72); backdrop-filter: blur(3px); }
 }
 .home-cols > .card, .home-top > .card { margin: 0; }
 .home-hero:not(.has-photo) { min-height: 0; padding-top: 70px; }
+.home-cols .card-head { min-height: 36px; align-items: center; }
+
+/* =====================================================================
+   Trip
+   ===================================================================== */
+
+.view.trip { max-width: 1320px; margin: 0 auto; padding: 8px 24px 40px; }
+.trip-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 16px; }
+.trip-head h2 { font-size: 2.3rem; font-weight: 400; margin: 0; }
+.trip-head p { margin: 4px 0 0; }
+.trip-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 22px; align-items: start; }
+.trip-map { position: sticky; top: 16px; height: min(78vh, 760px); border-radius: 22px; display: flex; flex-direction: column; }
+.trip-map .atlas, .trip-map #map { flex: 1; min-height: 0; }
+.trip-map #map[hidden], .trip-map .atlas[hidden] { display: none; }
+.map-chips { position: absolute; z-index: 2; top: 12px; left: 12px; right: 12px; display: flex; gap: 6px; flex-wrap: wrap; }
+.map-chips .chip { background: rgba(12,17,15,.82); border-color: var(--line); backdrop-filter: blur(6px); }
+.map-chips .chip.active { background: var(--accent); color: var(--accent-ink); }
+.map-chips[hidden] { display: none; }
+.map-foot { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px; border-top: 1px solid var(--line); font-size: .82rem; color: var(--muted); }
+.map-foot .key { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.map-foot .k { display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--accent); margin-left: 8px; }
+.map-foot .k:first-child { margin-left: 0; }
+.map-foot .k.this { border-top-style: dashed; }
+.map-foot .k.later { border-top: 2px dotted rgba(180,196,188,.5); }
+
+.seg-switch { display: grid; grid-template-columns: 1fr 1fr; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 4px; margin-bottom: 18px; }
+.seg-switch button { border: none; background: transparent; border-radius: 999px; min-height: 42px; color: var(--muted); font-weight: 600; }
+.seg-switch button.active { background: var(--accent); color: var(--accent-ink); }
+
+.leg-block { margin-bottom: 28px; }
+.leg-block .eyebrow { font: 700 .72rem var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--faint); margin: 0 0 4px; }
+.leg-block.now .eyebrow { color: var(--accent-2); }
+.leg-title { font-size: 1.85rem; font-weight: 400; margin: 0; line-height: 1.1; }
+.leg-meta { margin: 4px 0 12px; }
+.leg-block.done { opacity: .78; }
+.leg-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 12px; }
+.strip-photo { aspect-ratio: 16 / 10; border-radius: 10px; overflow: hidden; padding: 0; border: none; min-height: 0; background: linear-gradient(150deg, #23463a, #142019 70%); }
+.strip-photo img { width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .4s; }
+.city-list { list-style: none; margin: 0; padding: 0; }
+.city-card {
+  display: flex; align-items: center; gap: 14px; padding: 12px 14px; border-radius: 16px;
+  background: var(--panel); border: 1px solid var(--line); cursor: pointer; min-height: 72px;
+}
+.city-card:hover { border-color: #2f4239; }
+.city-card .thumb { width: 54px; height: 54px; border-radius: 12px; }
+.city-body { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.city-title { font-family: var(--serif); font-size: 1.3rem; }
+.city-body .muted { font-size: .86rem; }
+.city-card.current { border-color: rgba(79,174,134,.55); }
+.city-card.past { opacity: .82; }
+.city-card.flash { box-shadow: 0 0 0 2px var(--accent); }
+.city-card.idea { border-style: dashed; }
+.now-pill { background: var(--accent); color: var(--accent-ink); border-radius: 999px; padding: 3px 10px; font-size: .76rem; font-weight: 700; }
+.soft-pill { border: 1px solid var(--line); color: var(--muted); border-radius: 999px; padding: 3px 10px; font-size: .76rem; }
+.hop { display: flex; align-items: center; gap: 10px; padding: 8px 0 8px 22px; margin-left: 20px; border-left: 2px solid var(--line); font-size: .9rem; min-height: 46px; }
+.hop-icon { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; border: 1.5px solid currentColor; flex: none; }
+.hop-icon .i { width: 15px; height: 15px; }
+.hop.booked .hop-icon, .hop.booked .hop-state { color: var(--accent); }
+.hop.open .hop-icon, .hop.open .hop-state { color: var(--amber); }
+.hop-text { flex: 1; color: var(--ink); font-weight: 500; }
+.hop-state { font-weight: 600; font-size: .85rem; }
+.hop.clickable { cursor: pointer; }
+
+.day-list { list-style: none; margin: 0; padding: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 6px 16px; }
+.day-group { font: 700 .72rem var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--faint); padding: 16px 0 6px; }
+.day-row { display: flex; align-items: center; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--line-2); cursor: pointer; min-height: 56px; }
+.day-row.past { opacity: .55; }
+.day-row.today { background: var(--accent-soft); margin: 0 -10px; padding: 10px; border-radius: 12px; border-bottom-color: transparent; }
+.dow { width: 40px; display: flex; flex-direction: column; align-items: center; font: 700 .68rem var(--sans); text-transform: uppercase; color: var(--muted); }
+.dow b { font: 400 1.4rem var(--serif); color: var(--ink); text-transform: none; }
+.day-body { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.day-title { font-weight: 500; }
+.day-body .muted { font-size: .84rem; }
+
+/* City popup */
+dialog.sheet { padding: 0; width: min(520px, calc(100vw - 24px)); border-radius: 22px; overflow: hidden; border: 1px solid var(--line); }
+.city-photo { height: 220px; background: linear-gradient(150deg, #23463a, #142019 70%); }
+.city-photo img { width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .4s; }
+.city-in { padding: 18px 22px 22px; }
+.city-in .eyebrow { font: 700 .72rem var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--accent-2); margin: 0 0 4px; }
+.city-in h2 { font-size: 2rem; font-weight: 400; margin: 0; }
+.city-in > .muted { margin: 4px 0 14px; }
+.city-facts { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.city-facts > div { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--line-2); font-size: .92rem; }
+.city-facts .k { color: var(--muted); }
+.city-notes { color: var(--muted); white-space: pre-wrap; }
+.city-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.city-actions button { min-height: 44px; }
+.city-actions .ghost { margin-left: auto; }
+
+@media (max-width: 960px) {
+  .view.trip { padding: 4px 14px 24px; }
+  .trip-grid { grid-template-columns: 1fr; gap: 16px; }
+  .trip-map { position: relative; top: 0; height: 58vh; min-height: 360px; border-radius: 20px; }
+  .trip-head h2 { font-size: 2rem; }
+}
+@media (max-width: 860px) {
+  dialog.sheet { margin: auto auto 0; width: 100vw; max-width: 100vw; border-radius: 22px 22px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+}
+.leg-block.shut .city-list { display: none; }
+.leg-block.shut .leg-strip { margin-bottom: 4px; }
+.leg-toggle { margin-top: 8px; padding: 6px 0; min-height: 40px; }
+
+/* Street map (Leaflet) pins in the Open Atlas colors. */
+#map .pin, #map .pin.Europe, #map .pin.Asia, #map .pin.Africa { background: #0c110f; color: var(--accent-2); border: 2px solid var(--accent); box-shadow: none; }
+#map .pin.past { background: var(--accent); color: var(--accent-ink); }
+#map .pin.tentative { border-style: dashed; border-color: var(--muted); color: var(--muted); }
+#map .pin.current { outline: 3px solid rgba(79,174,134,.4); }
+.leaflet-bar a { background: var(--panel-2); color: var(--ink); border-color: var(--line); }
+.leaflet-popup-content-wrapper, .leaflet-popup-tip { background: var(--panel); color: var(--ink); }
+
+/* You menu rows: label, then a quiet second line. */
+.you-menu button, .you-menu .button { display: block; text-align: left; }
+.you-menu small { display: block; }

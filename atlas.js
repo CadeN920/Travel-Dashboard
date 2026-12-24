@@ -128,7 +128,10 @@
     const W = Math.round(el.clientWidth) || 600;
     const H = Math.round(el.clientHeight) || Math.round(W * 0.62);
     const pad = opts.compact ? 34 : 52;
-    const proj = makeProjection(framed.map((s) => [s.lng, s.lat]), W, H, pad);
+    // Leave room at the top for the view buttons on the full map.
+    const top = opts.compact ? 0 : 40;
+    const proj0 = makeProjection(framed.map((s) => [s.lng, s.lat]), W, H - top, pad);
+    const proj = (p) => { const [x, y] = proj0(p); return [x, y + top]; };
 
     const tripNames = new Set(stops.map((s) => shapeName(s.country)));
     const visitedNames = new Set(stops.filter((s) => status(s) !== 'upcoming').map((s) => shapeName(s.country)));
@@ -243,12 +246,13 @@
   // Keep labels readable: the current stop wins, then stops you've been to,
   // then later ones; a label that would overlap one already shown is hidden.
   function hideCrowdedLabels(el) {
-    const order = ['.apin.current', '.apin.past', '.apin.later'];
+    const order = ['.apin.current', '.apin.past', '.apin.later']; // then country names
     const placed = [];
     const tag = el.querySelector('.next-tag');
-    if (tag) placed.push(tag.getBoundingClientRect());
     const hit = (a, b) => !(a.right < b.left - 2 || a.left > b.right + 2 || a.bottom < b.top - 1 || a.top > b.bottom + 1);
-    order.forEach((sel) => el.querySelectorAll(`${sel} .pin-label`).forEach((t) => {
+    const labels = (sel) => el.querySelectorAll(sel === '.country-label' ? sel : `${sel} .pin-label`);
+    [...order, '.country-label'].forEach((sel, i) => labels(sel).forEach((t) => {
+      if (i === 1 && tag && !placed.tagged) { placed.push(tag.getBoundingClientRect()); placed.tagged = true; }
       const r = t.getBoundingClientRect();
       if (placed.some((p) => hit(p, r))) t.style.display = 'none';
       else placed.push(r);

@@ -116,27 +116,55 @@
     </div>
   </section>
 
-  <!-- Trip: map + itinerary -->
-  <section id="view-trip" class="view" hidden>
-    <main class="layout">
-      <div id="map"></div>
-      <aside class="timeline">
-        <div class="timeline-head">
-          <div class="tab-row"><h2>Itinerary</h2><button class="link plan-link" data-goto="planner">Plan Asia leg →</button></div>
-          <div class="filters" id="filters">
-            <button data-filter="all" class="chip active">All</button>
-            <button data-filter="Europe" class="chip">Europe</button>
-            <button data-filter="Africa" class="chip">Africa</button>
-            <button data-filter="Asia" class="chip">Asia</button>
-          </div>
+  <!-- Trip: the route as an atlas, then the legs (or each day). -->
+  <section id="view-trip" class="view trip" hidden>
+    <div class="trip-head">
+      <div>
+        <h2 class="serif">Your route</h2>
+        <p id="trip-sub" class="muted"></p>
+      </div>
+      <button class="link plan-link owner-only" data-goto="planner">Plan Asia leg →</button>
+    </div>
+    <div class="trip-grid">
+      <section class="trip-map card flush">
+        <div id="trip-focus" class="map-chips" role="group" aria-label="Map view"></div>
+        <div id="trip-atlas" class="atlas" aria-label="Route map"></div>
+        <!-- The street map (zoom in, tap to add a stop) stays one tap away. -->
+        <div id="map" hidden></div>
+        <div class="map-foot">
+          <span class="key"><i class="k done"></i>Done <i class="k this"></i>This leg <i class="k later"></i>Later</span>
+          <button id="btn-street" class="link" type="button">Street map</button>
         </div>
-        <div id="itinerary-panel" class="panel">
-          <ol id="stop-list"></ol>
-          <p id="empty" class="empty">No stops yet. Hit <strong>+ Add stop</strong>, click the map, or import a saved plan from the <strong>⋯</strong> menu.</p>
+      </section>
+      <section class="trip-list">
+        <div class="seg-switch" role="tablist">
+          <button id="tab-legs" role="tab" class="active" aria-selected="true">Legs</button>
+          <button id="tab-days" role="tab" aria-selected="false">Day by day</button>
         </div>
-      </aside>
-    </main>
+        <div id="trip-legs"></div>
+        <div id="trip-days" hidden></div>
+        <p id="empty" class="empty">No stops yet. Tap <strong>+ Add stop</strong>, or import a saved plan from the You menu.</p>
+      </section>
+    </div>
   </section>
+
+  <!-- City popup -->
+  <dialog id="city-dialog" class="sheet">
+    <div class="city-photo photo"><img alt="" /></div>
+    <div class="city-in">
+      <p id="city-eyebrow" class="eyebrow"></p>
+      <h2 id="city-name" class="serif"></h2>
+      <p id="city-when" class="muted"></p>
+      <div id="city-facts" class="city-facts"></div>
+      <p id="city-notes" class="city-notes"></p>
+      <div class="city-actions">
+        <button id="city-discover" class="primary" type="button">Things to do</button>
+        <button id="city-edit" class="owner-only" type="button">Edit</button>
+        <button id="city-street" type="button">Street map</button>
+        <button id="city-close" class="ghost" type="button">Close</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- Bookings -->
   <section id="view-bookings" class="view page" hidden>

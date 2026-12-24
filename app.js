@@ -23,6 +23,7 @@ const ICONS = {
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.5 3-5.5 6.5-5.5s6.5 2 6.5 5.5M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c2 .6 3.5 2.3 3.5 5.2"/>',
 };
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] ?? ICONS.ticket}</svg>`;
 // Older saved trips stored transport as e.g. "✈️ Plane"; keep just the words.
 const noEmoji = (t) => String(t ?? '')
@@ -541,8 +542,8 @@ function renderRoute() {
   const doneLegs = tripOver ? route.length : lastDone + offset;
   for (let i = 0; i < route.length - 1; i++) {
     drawLeg(route[i], route[i + 1], i < doneLegs
-      ? { color: '#ff5fd8', weight: 3 }
-      : { color: '#8f86b8', weight: 2, dashArray: '6 8' });
+      ? { color: '#4fae86', weight: 3 }
+      : { color: '#8fa39a', weight: 2, dashArray: '6 8' });
   }
 }
 
@@ -563,16 +564,13 @@ new ResizeObserver(() => {
   if (!userMovedMap) fitToTrip();
 }).observe(map.getContainer());
 
+// Scroll the Trip list to a city and flash it.
 function highlight(id) {
-  const group = document.querySelector(`.country-group:has([data-id="${id}"])`);
-  const sec = group?.closest('.leg-section');
-  if (sec?.classList.contains('shut')) { sec.classList.remove('shut'); closedLegs.delete(sec.dataset.leg); }
-  if (group && !group.classList.contains('open')) {
-    group.classList.add('open');
-    openCountries.add(group.dataset.group);
-  }
-  const el = document.querySelector(`[data-id="${id}"]`);
-  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const el = document.querySelector(`#trip-legs [data-id="${id}"]`);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1500);
 }
 
 // ---------- header, progress, stats ----------
@@ -582,197 +580,211 @@ function renderHeader() {
   document.title = `${state.trip.name} · Open Atlas`;
 }
 
-// ---------- itinerary list ----------
+// ---------- Trip: the atlas, the legs and the day-by-day list ----------
 
-function addListItem(className, text, html = '') {
-  const li = document.createElement('li');
-  li.className = className;
-  li.textContent = text;
-  if (html) li.insertAdjacentHTML('afterbegin', html);
-  $('#stop-list').appendChild(li);
+let tripFocus = null;     // 'trip' or a leg name; starts on the leg you're on
+let tripTab = 'legs';     // 'legs' or 'days'
+let streetMap = false;    // showing the street map instead of the atlas
+const legOpen = new Map(); // leg name -> open or not (the leg you're on starts open)
+
+const nightsText = (s) => plural(Math.max(0, daysBetween(s.arrive, s.depart)), 'night');
+const shortRange = (a, b) => {
+  const A = parseDate(a); const B = parseDate(b);
+  const sameMonth = A.getMonth() === B.getMonth();
+  return `${fmtDate(a)} – ${sameMonth ? B.getDate() : fmtDate(b)}`;
+};
+
+function transportGlyph(mode = '') {
+  const m = mode.toLowerCase();
+  return m.includes('train') || m.includes('rail') ? icon('train')
+    : m.includes('bus') ? icon('bus') : m.includes('ferry') || m.includes('boat') ? icon('ferry')
+    : m.includes('car') ? icon('car') : icon('plane');
 }
 
-function stopItem(s, label, into = $('#stop-list')) {
-  const status = isIdea(s) ? 'idea' : stopStatus(s);
-  const li = document.createElement('li');
-  li.className = `stop ${s.continent} ${status} ${s.status}`;
-  li.dataset.id = s.id;
-  const safePhoto = /^https?:\/\//i.test(s.photo || '') ? s.photo : '';
-  const nights = isIdea(s) ? 0 : daysBetween(s.arrive, s.depart);
-  const when = isIdea(s)
-    ? 'No dates yet — double-click to schedule'
-    : `${fmtDate(s.arrive)} → ${fmtDate(s.depart)} · ${nights} night${nights === 1 ? '' : 's'}`;
-  const badges =
-    (status === 'current' ? '<span class="badge">You are here</span>' : '') +
-    (s.status === 'tentative' ? '<span class="badge soft">Tentative</span>' : '');
-  li.innerHTML = `
-    <div class="num">${label}</div>
-    <div>
-      <div class="title">${flagFor(s)}${escapeHTML(s.name)}${badges}</div>
-      <div class="meta">${escapeHTML(s.country)} · ${when}</div>
-      ${bookingChips(s)}
-      ${s.rating ? `<div class="rating">${'★'.repeat(s.rating)}${'☆'.repeat(5 - s.rating)}</div>` : ''}
-      ${s.notes ? `<div class="notes">${escapeHTML(s.notes)}</div>` : ''}
-      ${safePhoto ? `<img src="${escapeHTML(safePhoto)}" alt="${escapeHTML(s.name)}" loading="lazy" />` : ''}
-    </div>`;
-  li.addEventListener('click', () => {
-    userMovedMap = true;
-    map.flyTo([s.lat, s.lng], isIdea(s) ? 5 : 8, { duration: 0.8 });
-    markersById[s.id]?.openPopup();
-  });
-  li.addEventListener('dblclick', () => openStopDialog(s));
-  li.querySelectorAll('.bchip').forEach((chip) => chip.addEventListener('click', (e) => {
-    e.stopPropagation();
-    showBooking(chip.dataset.booking);
-  }));
-  into.appendChild(li);
-}
-
-// The itinerary as countries you can open: Leg → country (dates, nights,
-// stops) → its stops. The country you're in (or going to next) starts open.
-const openCountries = new Set();
-const closedLegs = new Set();
-let openedDefault = false;
 function renderList() {
   const stops = sortedStops();
   const ideas = ideaStops();
-  const home = state.trip.home;
-  const showLegs = filter === 'all';
-  const km = (a, b) => Math.round(haversine(a, b)).toLocaleString() + ' km';
-  const list = $('#stop-list');
-  list.innerHTML = '';
+  const legs = tripLegs();
+  const t = toISO(today());
   $('#empty').hidden = stops.length + ideas.length > 0;
+  const countries = new Set(stops.map((x) => x.country.trim().toLowerCase()));
+  $('#trip-sub').textContent = stops.length
+    ? `${fmtDate(state.trip.start)} – ${fmtDate(state.trip.end)} · ${plural(stops.length, 'city').replace('citys', 'cities')} · ${countries.size} ${countries.size === 1 ? 'country' : 'countries'}`
+    : '';
 
-  // Consecutive stops in the same country form one group.
-  const groups = [];
-  stops.forEach((s, i) => {
-    if (filter !== 'all' && s.continent !== filter) return;
-    const last = groups.at(-1);
-    if (last && last.country === s.country && last.leg === s.leg && last.end === i - 1) {
-      last.items.push({ s, n: i + 1 });
-      last.end = i;
-    } else {
-      groups.push({ key: `${s.country}|${s.arrive}`, country: s.country || s.name, leg: s.leg, continent: s.continent, items: [{ s, n: i + 1 }], start: i, end: i });
-    }
-  });
-  if (!openedDefault && groups.length) {
-    openedDefault = true;
-    const t = toISO(today());
-    const now = groups.find((g) => g.items.some(({ s }) => s.arrive <= t && t < s.depart)) ?? groups.find((g) => g.items[0].s.arrive >= t);
-    if (now) openCountries.add(now.key);
+  // Map view buttons: Whole trip, then one per leg.
+  if (tripFocus === null && homePhase() === 'during') {
+    const t0 = toISO(today());
+    tripFocus = (stops.find((x) => stopStatus(x) === 'current') || stops.find((x) => x.arrive > t0))?.leg ?? 'trip';
   }
+  if (tripFocus !== 'trip' && !legs.some((l) => l.name === tripFocus)) tripFocus = 'trip';
+  $('#trip-focus').innerHTML = [['trip', 'Whole trip'], ...legs.map((l, i) => [l.name, legs.length > 1 ? `Leg ${i + 1}` : l.title])]
+    .map(([v, label]) => `<button type="button" class="chip${tripFocus === v ? ' active' : ''}" data-focus="${escapeHTML(v)}">${escapeHTML(label)}</button>`).join('');
+  $('#trip-focus').querySelectorAll('.chip').forEach((c) => c.addEventListener('click', () => {
+    tripFocus = c.dataset.focus;
+    renderList();
+  }));
+  drawTripMap();
 
-  if (home && stops.length && showLegs) {
-    addListItem('leg', ` From ${home.name} · ${noEmoji(stops[0].transport) || 'Plane'} · ${km(home, stops[0])}`, transportIcon(stops[0].transport));
-  }
-  let lastLeg = null;
-  let target = list;
-  groups.forEach((g, gi) => {
-    if (g.leg && g.leg !== lastLeg) {
-      const legStops = stops.filter((s) => s.leg === g.leg);
-      const [title, ...rest] = g.leg.split(' · ');
-      const countries = new Set(legStops.map((s) => s.country)).size;
-      const nights = legStops.reduce((n, s) => n + Math.max(0, daysBetween(s.arrive, s.depart)), 0);
-      const shut = closedLegs.has(g.leg);
-      const sec = document.createElement('li');
-      sec.className = `leg-section${shut ? ' shut' : ''}`;
-      sec.dataset.leg = g.leg;
-      sec.innerHTML = `
-        <button type="button" class="leg-head" aria-expanded="${!shut}">
-          <span class="leg-title">${escapeHTML(title)}${rest.length ? `<small>${escapeHTML(rest.join(' · '))}</small>` : ''}</span>
-          <span class="leg-dates">${fmtDate(legStops[0].arrive)} – ${fmtDate(legStops.at(-1).depart)}<small>${countries} countr${countries === 1 ? 'y' : 'ies'} · ${nights} nights</small></span>
-          <span class="chev" aria-hidden="true">›</span>
-        </button>
-        <ol class="leg-body"></ol>`;
-      const legName = g.leg;
-      sec.querySelector('.leg-head').addEventListener('click', () => {
-        const isShut = sec.classList.toggle('shut');
-        sec.querySelector('.leg-head').setAttribute('aria-expanded', String(!isShut));
-        if (isShut) closedLegs.add(legName); else closedLegs.delete(legName);
-      });
-      list.appendChild(sec);
-      target = sec.querySelector('.leg-body');
-      lastLeg = g.leg;
-    } else if (!g.leg) {
-      target = list;
-    }
-    const first = g.items[0].s;
-    const lastStop = g.items.at(-1).s;
-    if (gi > 0 && showLegs) {
-      const prev = stops[g.start - 1];
-      if (prev && prev.leg === first.leg) {
-        const leg = document.createElement('li');
-        leg.className = 'leg';
-        leg.textContent = ` ${noEmoji(first.transport) || 'Travel'} · ${km(prev, first)}`;
-        leg.insertAdjacentHTML('afterbegin', transportIcon(first.transport));
-        target.appendChild(leg);
-      } else if (prev) {
-        addListItem('leg', ` ${noEmoji(first.transport) || 'Travel'} · ${km(prev, first)}`, transportIcon(first.transport));
-      }
-    }
-    const nights = g.items.reduce((n, { s }) => n + Math.max(0, daysBetween(s.arrive, s.depart)), 0);
-    const here = g.items.some(({ s }) => stopStatus(s) === 'current');
-    const past = g.items.every(({ s }) => stopStatus(s) === 'past');
-    const booked = g.items.filter(({ s }) => s.status === 'booked').length;
-    const open = openCountries.has(g.key);
-    const li = document.createElement('li');
-    li.className = `country-group ${g.continent}${open ? ' open' : ''}${here ? ' current' : ''}${past ? ' past' : ''}`;
-    li.dataset.group = g.key;
-    const names = g.items.map(({ s }) => s.name).filter((n) => n !== g.country);
-    li.innerHTML = `
-      <button type="button" class="country-head" aria-expanded="${open}">
-        <span class="country-dot"></span>
-        <span class="country-main">
-          <span class="country-name">${escapeHTML(g.country)}${here ? '<span class="badge">Now</span>' : ''}</span>
-          <span class="country-meta">${fmtDate(first.arrive)} – ${fmtDate(lastStop.depart)} · ${nights} night${nights === 1 ? '' : 's'}${names.length ? ` · ${escapeHTML([...new Set(names)].join(', '))}` : ''}</span>
-        </span>
-        <span class="country-side">${booked === g.items.length ? '<span class="pill ok">Booked</span>' : booked ? `<span class="pill">${booked}/${g.items.length} booked</span>` : ''}<span class="chev" aria-hidden="true">›</span></span>
-      </button>
-      <ol class="country-stops"></ol>`;
-    const inner = li.querySelector('.country-stops');
-    g.items.forEach(({ s, n }, j) => {
-      if (j > 0 && showLegs) {
-        const leg = document.createElement('li');
-        leg.className = 'leg';
-        leg.textContent = ` ${noEmoji(s.transport) || 'Travel'} · ${km(g.items[j - 1].s, s)}`;
-        leg.insertAdjacentHTML('afterbegin', transportIcon(s.transport));
-        inner.appendChild(leg);
-      }
-      stopItem(s, n, inner);
+  // ----- Legs -----
+  const legsEl = $('#trip-legs');
+  legsEl.innerHTML = '';
+  legs.forEach((l, i) => {
+    const now = l.start <= t && t < l.end;
+    const done = l.end <= t;
+    const lc = new Set(l.stops.map((x) => x.country.trim().toLowerCase())).size;
+    const sec = document.createElement('section');
+    const firstUpcoming = !legs.some((x) => x.start <= t && t < x.end) && legs.find((x) => x.end > t) === l;
+    const open = legOpen.get(l.name) ?? (now || firstUpcoming);
+    sec.className = `leg-block${now ? ' now' : ''}${done ? ' done' : ''}${open ? '' : ' shut'}`;
+    sec.innerHTML = `
+      <p class="eyebrow">${legs.length > 1 ? `Leg ${i + 1}` : 'Your trip'}${now ? ' · Now' : done ? ' · Done' : ''}</p>
+      <h3 class="leg-title serif">${escapeHTML(l.title)}</h3>
+      <p class="muted leg-meta">${shortRange(l.start, l.end)} · ${lc} ${lc === 1 ? 'country' : 'countries'} · ${plural(daysBetween(l.start, l.end), 'night')}</p>
+      <div class="leg-strip">${l.stops.slice(0, 4).map((x) => `<button type="button" class="strip-photo photo" data-id="${x.id}" aria-label="${escapeHTML(x.name)}"><img alt="" /></button>`).join('')}</div>
+      <ol class="city-list"></ol>
+      <button type="button" class="leg-toggle link">${open ? 'Hide cities' : `Show ${plural(l.stops.length, 'city').replace('citys', 'cities')}`}</button>`;
+    sec.querySelector('.leg-toggle').addEventListener('click', () => { legOpen.set(l.name, !open); renderList(); });
+    const ol = sec.querySelector('.city-list');
+    l.stops.forEach((x, j) => {
+      const prev = j ? l.stops[j - 1] : stops[stops.indexOf(x) - 1];
+      if (prev && j) ol.appendChild(hopRow(prev, x));
+      const st = stopStatus(x);
+      const li = document.createElement('li');
+      li.className = `city-card ${st}`;
+      li.dataset.id = x.id;
+      li.innerHTML = `<span class="thumb photo"><img alt="" /></span>
+        <span class="city-body"><span class="city-title">${escapeHTML(x.name)}</span>
+        <span class="muted">${escapeHTML(x.country)} · ${shortRange(x.arrive, x.depart)} · ${nightsText(x)}</span></span>
+        ${st === 'current' ? '<span class="now-pill">Now</span>' : x.status === 'tentative' ? '<span class="soft-pill">Tentative</span>' : ''}`;
+      li.addEventListener('click', () => showStop(x.id));
+      ol.appendChild(li);
     });
-    li.querySelector('.country-head').addEventListener('click', () => {
-      const isOpen = li.classList.toggle('open');
-      li.querySelector('.country-head').setAttribute('aria-expanded', String(isOpen));
-      if (isOpen) openCountries.add(g.key); else openCountries.delete(g.key);
-      if (isOpen) {
-        userMovedMap = true;
-        closedLegs.delete(g.leg);
-        const pts = g.items.map(({ s }) => [s.lat, s.lng]);
-        if (pts.length > 1) map.flyToBounds(pts, { padding: [50, 50], maxZoom: 9, duration: 0.8 });
-        else map.flyTo(pts[0], 7, { duration: 0.8 });
-      }
+    // The hop into the next leg.
+    const nextLegFirst = legs[i + 1]?.stops[0];
+    if (nextLegFirst) ol.appendChild(hopRow(l.stops.at(-1), nextLegFirst));
+    legsEl.appendChild(sec);
+    sec.querySelectorAll('.strip-photo, .city-card').forEach((el) => {
+      const x = state.stops.find((y) => y.id === el.dataset.id);
+      Atlas.setPhoto(el.querySelector('img'), x, 330);
     });
-    target.appendChild(li);
+    sec.querySelectorAll('.strip-photo').forEach((el) => el.addEventListener('click', () => showStop(el.dataset.id)));
   });
-  if (home && stops.length && showLegs) {
-    addListItem('leg', ` Plane · ${km(stops.at(-1), home)} · home to ${home.name}`, icon('plane'));
+
+  if (ideas.length) {
+    const sec = document.createElement('section');
+    sec.className = 'leg-block ideas';
+    sec.innerHTML = `<p class="eyebrow">Ideas · not scheduled yet</p><ol class="city-list"></ol>`;
+    ideas.forEach((x) => {
+      const li = document.createElement('li');
+      li.className = 'city-card idea';
+      li.dataset.id = x.id;
+      li.innerHTML = `<span class="city-body"><span class="city-title">${escapeHTML(x.name)}</span><span class="muted">${escapeHTML(x.country)} · no dates yet</span></span>`;
+      li.addEventListener('click', () => showStop(x.id));
+      sec.querySelector('ol').appendChild(li);
+    });
+    legsEl.appendChild(sec);
   }
 
-  const shownIdeas = ideas.filter((s) => filter === 'all' || s.continent === filter);
-  if (shownIdeas.length) {
-    addListItem('section-head', `Ideas — not scheduled yet (${shownIdeas.length})`);
-    shownIdeas.forEach((s) => stopItem(s, '?'));
-  }
+  renderDays();
+  $('#trip-legs').hidden = tripTab !== 'legs';
+  $('#trip-days').hidden = tripTab !== 'days';
+  $('#tab-legs').classList.toggle('active', tripTab === 'legs');
+  $('#tab-days').classList.toggle('active', tripTab === 'days');
+  $('#tab-legs').setAttribute('aria-selected', String(tripTab === 'legs'));
+  $('#tab-days').setAttribute('aria-selected', String(tripTab === 'days'));
 }
 
-document.querySelectorAll('#filters .chip').forEach((chip) =>
-  chip.addEventListener('click', () => {
-    document.querySelectorAll('#filters .chip').forEach((c) => c.classList.remove('active'));
-    chip.classList.add('active');
-    filter = chip.dataset.filter;
-    renderList();
-  })
-);
+// The travel between two cities: how, how far, and whether it's booked.
+function hopRow(a, b) {
+  const li = document.createElement('li');
+  const travel = bookingsForStop(b).find((x) => !['stay', 'activity'].includes(x.type));
+  const booked = !!travel || b.status === 'booked';
+  const mode = noEmoji(b.transport) || 'Travel';
+  const km = Math.round(haversine(a, b)).toLocaleString();
+  li.className = `hop ${booked ? 'booked' : 'open'}`;
+  li.innerHTML = `<span class="hop-icon">${transportGlyph(mode)}</span>
+    <span class="hop-text">${escapeHTML(mode)} · ${km} km</span>
+    <span class="hop-state">${booked ? 'Booked' : 'Not booked'}</span>`;
+  if (travel) { li.classList.add('clickable'); li.addEventListener('click', () => showBooking(travel.id)); }
+  return li;
+}
+
+// Day by day: every day of the trip as a row, grouped by month and week.
+function renderDays() {
+  const el = $('#trip-days');
+  const stops = sortedStops();
+  if (!stops.length) { el.innerHTML = ''; return; }
+  const t = toISO(today());
+  const nights = nightMap();
+  const rows = [];
+  let lastGroup = '';
+  const first = state.trip.start < stops[0].arrive ? state.trip.start : stops[0].arrive;
+  const last = stops.at(-1).depart > state.trip.end ? stops.at(-1).depart : state.trip.end;
+  for (let d = parseDate(first); toISO(d) <= last; d = addDays(d, 1)) {
+    const day = toISO(d);
+    const sleep = nights.get(day);
+    const arriving = stops.find((x) => x.arrive === day);
+    const leaving = stops.find((x) => x.depart === day);
+    if (!sleep && !arriving && !leaving) continue;
+    const group = `Week of ${fmtDate(toISO(addDays(d, -d.getDay())))}`;
+    if (group !== lastGroup) { rows.push(`<li class="day-group">${group}</li>`); lastGroup = group; }
+    let title; let sub = '';
+    if (arriving && leaving && arriving !== leaving) {
+      const travel = bookingsForStop(arriving).find((x) => !['stay', 'activity'].includes(x.type));
+      const booked = !!travel || arriving.status === 'booked';
+      title = `${noEmoji(arriving.transport) || 'Travel'} to ${escapeHTML(arriving.name)}`;
+      sub = `${travel ? `${escapeHTML(travel.title)} · ` : ''}<span class="${booked ? 'st booked' : 'st open'}">${booked ? 'Booked' : 'Not booked'}</span>`;
+    } else {
+      const s = sleep || arriving || leaving;
+      title = escapeHTML(s.name);
+      const n = daysBetween(s.arrive, day) + 1;
+      const total = Math.max(1, daysBetween(s.arrive, s.depart));
+      sub = leaving && !sleep ? 'Heading home' : `Day ${n} of ${total}`;
+    }
+    const id = (sleep || arriving || leaving).id;
+    rows.push(`<li class="day-row${day === t ? ' today' : ''}${day < t ? ' past' : ''}" data-id="${id}" data-day="${day}">
+      <span class="dow">${d.toLocaleDateString(undefined, { weekday: 'short' })}<b>${d.getDate()}</b></span>
+      <span class="day-body"><span class="day-title">${title}</span><span class="muted">${sub}</span></span>
+      ${day === t ? '<span class="now-pill">Today</span>' : ''}</li>`);
+  }
+  el.innerHTML = `<ol class="day-list">${rows.join('')}</ol>`;
+  el.querySelectorAll('.day-row').forEach((r) => r.addEventListener('click', () => showStop(r.dataset.id)));
+}
+
+$('#tab-legs').addEventListener('click', () => { tripTab = 'legs'; renderList(); });
+$('#tab-days').addEventListener('click', () => {
+  tripTab = 'days';
+  renderList();
+  $('#trip-days .today')?.scrollIntoView({ block: 'center' });
+});
+
+function drawTripMap() {
+  if ($('#view-trip').hidden || streetMap) return;
+  Atlas.draw($('#trip-atlas'), { focus: tripFocus, onCity: showStop });
+}
+let tripMapW = 0;
+new ResizeObserver(([e]) => {
+  const w = Math.round(e.contentRect.width);
+  if (w && w !== tripMapW) { tripMapW = w; drawTripMap(); }
+}).observe($('#trip-atlas'));
+
+// The street map: the old zoomable map, for looking closely or tapping to add a stop.
+function setStreetMap(on, focusStop) {
+  streetMap = on;
+  $('#map').hidden = !on;
+  $('#trip-atlas').hidden = on;
+  $('#trip-focus').hidden = on;
+  $('#btn-street').textContent = on ? 'Atlas' : 'Street map';
+  if (on) {
+    requestAnimationFrame(() => {
+      map.invalidateSize();
+      if (focusStop) { userMovedMap = true; map.setView([focusStop.lat, focusStop.lng], 11); }
+      else fitToTrip();
+    });
+  } else drawTripMap();
+}
+$('#btn-street').addEventListener('click', () => setStreetMap(!streetMap));
 
 function render(fit = false) {
   renderHeader();
@@ -908,6 +920,7 @@ function showView(name) {
   if (name === 'planner') renderPlanner();
   if (name === 'scrapbook' && typeof renderScrapbook === 'function') renderScrapbook();
   if (name === 'home') drawHomeMap();
+  if (name === 'trip') drawTripMap();
 }
 // The URL hash remembers the tab (#trip, #todos, …) so back/forward and refresh work.
 function goTo(name) {
@@ -936,19 +949,52 @@ function showBooking(id) {
   setTimeout(() => el.classList.remove('flash'), 1500);
 }
 
+// The city popup: photo, dates, how you get there, and what to do next.
+const cityDialog = $('#city-dialog');
+let cityId = null;
 function showStop(id) {
   const s = state.stops.find((x) => x.id === id);
   if (!s) return;
-  goTo('trip');
-  userMovedMap = true;
-  // Wait a frame so the map has its size after the Trip tab appears.
-  requestAnimationFrame(() => {
-    map.invalidateSize();
-    map.setView([s.lat, s.lng], isIdea(s) ? 5 : 8);
-    markersById[s.id]?.openPopup();
-    highlight(s.id);
-  });
+  cityId = id;
+  const st = isIdea(s) ? 'idea' : stopStatus(s);
+  const n = sortedStops().indexOf(s);
+  $('#city-eyebrow').textContent = [s.leg?.split('·')[0].trim(), st === 'current' ? 'Now' : st === 'past' ? 'Been' : st === 'idea' ? 'Idea' : ''].filter(Boolean).join(' · ');
+  $('#city-name').textContent = s.name;
+  $('#city-when').textContent = isIdea(s) ? `${s.country} · no dates yet` : `${s.country} · ${shortRange(s.arrive, s.depart)} · ${nightsText(s)}`;
+  const prev = n > 0 ? sortedStops()[n - 1] : null;
+  const travel = bookingsForStop(s).find((x) => !['stay', 'activity'].includes(x.type));
+  const stay = bookingsForStop(s).find((x) => x.type === 'stay');
+  const facts = [];
+  if (prev) facts.push(`<div><span class="k">Getting there</span><span>${escapeHTML(noEmoji(s.transport) || 'Travel')} from ${escapeHTML(prev.name)} · ${travel || s.status === 'booked' ? '<span class="st booked">Booked</span>' : '<span class="st open">Not booked</span>'}</span></div>`);
+  if (!readOnly) facts.push(`<div><span class="k">Stay</span><span>${stay ? escapeHTML(stay.title) : '<span class="st open">Not booked</span>'}</span></div>`);
+  const saved = wishlistFor(s.id).length;
+  if (saved && !readOnly) facts.push(`<div><span class="k">Saved</span><span>${plural(saved, 'place')} to see</span></div>`);
+  $('#city-facts').innerHTML = facts.join('');
+  $('#city-notes').textContent = s.notes || '';
+  $('#city-notes').hidden = !s.notes;
+  $('#city-discover').hidden = readOnly;
+  Atlas.setPhoto(cityDialog.querySelector('.city-photo img'), s, 960);
+  if (!cityDialog.open) cityDialog.showModal();
+  if (!$('#view-trip').hidden) highlight(s.id);
 }
+$('#city-close').addEventListener('click', () => cityDialog.close());
+cityDialog.addEventListener('click', (e) => { if (e.target === cityDialog) cityDialog.close(); });
+$('#city-edit').addEventListener('click', () => {
+  const s = state.stops.find((x) => x.id === cityId);
+  cityDialog.close();
+  if (s) openStopDialog(s);
+});
+$('#city-street').addEventListener('click', () => {
+  const s = state.stops.find((x) => x.id === cityId);
+  cityDialog.close();
+  goTo('trip');
+  setStreetMap(true, s);
+});
+$('#city-discover').addEventListener('click', () => {
+  cityDialog.close();
+  if (typeof openDiscoverFor === 'function') openDiscoverFor(cityId);
+  else goTo('discover');
+});
 
 // ---------- to-dos: reminders built from the trip, plus your own ----------
 
@@ -1193,8 +1239,6 @@ function renderTodos() {
 // - During: a photo card for the leg you're on (weather in °F, a bar of the
 //   legs, three counts), the route map, then Next, To-Do and So far.
 // - After: the same card says the trip is complete (the memory book comes later).
-
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 // The trip's legs in order: [{ name, title, stops, start, end }].
 function tripLegs() {
