@@ -2552,12 +2552,13 @@ function renderDiscover() {
   const top = new Set(discover.tab === 'any' ? ranked.filter(({ l }) => (l.origins || []).length > 1 || (l.origins || []).includes('Wikivoyage')).slice(0, 3).map(({ l }) => l.name) : []);
   items.slice(0, discover.shown).forEach((x, i) => list.appendChild(discCard(x, stop, x.event ? !!x.l.big : top.has(x.l.name) || (x.l.origins || []).length > 2, discover.sub === 'top' ? i + 1 : 0)));
   $('#disc-blurb').textContent = discBlurb(stop, items.length);
-  // Concerts beyond what's listed here: a search link (opens Songkick; nothing is sent from the app).
+  // What's on: links to each city's own event calendars (they open in the browser; nothing is sent from the app).
   const extra = $('#disc-extra');
   extra.hidden = discover.tab !== 'dont';
   if (!extra.hidden) {
     const city = guidePlaceFor(stop) || stop.name;
-    extra.innerHTML = `More gigs in ${escapeHTML(city)}: <a href="https://www.songkick.com/search?query=${encodeURIComponent(city)}&amp;type=locations" target="_blank" rel="noopener noreferrer">search Songkick</a>.`;
+    const links = whatsOnLinks(city).map(([label, url]) => `<a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer">${escapeHTML(label)}</a>`);
+    extra.innerHTML = `<span class="disc-extra-label">What’s on in ${escapeHTML(city)}</span>${links.join('')}`;
   }
   $('#discover-more').hidden = items.length <= discover.shown;
   $('#discover-source').href = `https://en.wikivoyage.org/wiki/${encodeURIComponent((discover.title || discover.place).replace(/ /g, '_'))}`;
@@ -2721,6 +2722,35 @@ function toast(text, action, fn) {
 let eventsFor = '';
 const fmtRange = (from, to) => (from === to ? fmtDate(from)
   : from.slice(0, 7) === to.slice(0, 7) ? `${fmtDate(from)}–${parseDate(to).getDate()}` : `${fmtDate(from)} – ${fmtDate(to)}`);
+// City event calendars. Only pages that exist for that city; Songkick works everywhere.
+const WHATS_ON = {
+  Barcelona: [['Time Out', 'https://www.timeout.com/barcelona']],
+  Madrid: [['Madrid tourism calendar', 'https://www.esmadrid.com/agenda'], ['Time Out', 'https://www.timeout.com/madrid']],
+  Lisbon: [['Time Out', 'https://www.timeout.com/lisbon']],
+  Porto: [['Time Out', 'https://www.timeout.com/porto']],
+  Rome: [['Rome tourism: music', 'https://www.turismoroma.it/en/tipo-evento/music'], ['Time Out', 'https://www.timeout.com/rome']],
+  Florence: [['Florence tourism calendar', 'https://www.feelflorence.it/en/events']],
+  Prague: [['Prague concerts calendar', 'https://prague.eu/en/akce-kategorie/concerts'], ['Time Out', 'https://www.timeout.com/prague']],
+  Vienna: [['Vienna tourism calendar', 'https://www.wien.info/en/now-on/events'], ['Time Out', 'https://www.timeout.com/vienna']],
+  Budapest: [['Time Out', 'https://www.timeout.com/budapest']],
+  Ljubljana: [['Ljubljana tourism calendar', 'https://www.visitljubljana.com/en/visitors/events/events-in-ljubljana/']],
+  Bangkok: [['Time Out', 'https://www.timeout.com/bangkok']],
+};
+// For a stop named after a country, the cities it most likely means.
+const WHATS_ON_COUNTRY = {
+  Portugal: ['Lisbon', 'Porto'], Italy: ['Rome', 'Florence'], Czechia: ['Prague'], 'Czech Republic': ['Prague'],
+  Austria: ['Vienna'], Hungary: ['Budapest'], Slovenia: ['Ljubljana'], Thailand: ['Bangkok'],
+};
+function whatsOnLinks(city) {
+  const cities = WHATS_ON[city] ? [city] : WHATS_ON_COUNTRY[city];
+  if (!cities) return [['Songkick (gigs)', `https://www.songkick.com/search?query=${encodeURIComponent(city)}&type=locations`]];
+  const named = cities.length > 1 || cities[0] !== city;
+  return cities.flatMap((c) => [
+    ...WHATS_ON[c].map(([label, url]) => [named ? `${c}: ${label}` : label, url]),
+    [named ? `${c}: Songkick` : 'Songkick (gigs)', `https://www.songkick.com/search?query=${encodeURIComponent(c)}&type=locations`],
+  ]);
+}
+
 async function loadEvents(stop) {
   const key = `${stop.id}:${stop.arrive}:${stop.depart}`;
   if (eventsFor === key) return;
@@ -2733,13 +2763,17 @@ async function loadEvents(stop) {
   // A stop named after its country ("Italy") covers all of that country's cities.
   const countryStop = stop.name.trim().toLowerCase() === (stop.country || '').trim().toLowerCase();
   const cityOk = (e) => !e.city || place.includes(e.city.toLowerCase()) || countryStop;
-  const curated = TRIP_EVENTS.filter((e) => e.cc === cc && cityOk(e) && (e.weekly || inStop(e.from, e.to)))
+  // Weekdays the stay covers (0 = Sunday), for things that only happen on some days.
+  const stayDays = new Set();
+  for (let d = parseDate(stop.arrive); toISO(d) <= stop.depart && stayDays.size < 7; d = addDays(d, 1)) stayDays.add(d.getDay());
+  const daysOk = (e) => !e.days || e.days.some((d) => stayDays.has(d));
+  const curated = TRIP_EVENTS.filter((e) => e.cc === cc && cityOk(e) && daysOk(e) && (e.weekly || inStop(e.from, e.to)))
     .map((e) => {
       const from = e.weekly ? stop.arrive : e.from;
-      const where = e.city && countryStop ? `In ${e.city}` : '';
+      const where = [e.where, e.city && countryStop ? `${e.where ? '' : 'In '}${e.city}` : ''].filter(Boolean).join(', ');
       return {
         ...e, kind: e.kind || 'Festival', type: e.kind || 'Festival', sort: e.weekly ? `${stop.arrive}~` : from,
-        when: e.weekly ? 'Most weekends' : fmtRange(e.from, e.to), where,
+        when: e.weekly ? weeklyWhen(e) : fmtRange(e.from, e.to), where,
       };
     });
   discover.events = curated;
@@ -2748,6 +2782,13 @@ async function loadEvents(stop) {
   const dupe = (h) => curated.some((f) => f.name.toLowerCase().includes(h.name.toLowerCase()) || h.name.toLowerCase().includes(f.name.toLowerCase().split(' (')[0]));
   discover.events = [...curated, ...ticketed, ...holidays.filter((h) => !dupe(h))].sort((a, b) => a.sort.localeCompare(b.sort));
   if (!$('#view-discover').hidden) renderDiscover();
+}
+
+const DAY_NAMES = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
+function weeklyWhen(e) {
+  if (!e.days) return e.kind === 'Sports' ? 'Most weekends' : 'Most days';
+  if (e.days.length === 2 && e.days.includes(6) && e.days.includes(0)) return 'Weekends';
+  return e.days.map((d) => DAY_NAMES[d]).join(' and ');
 }
 
 async function loadStayHolidays(stop, cc) {
@@ -2808,7 +2849,7 @@ async function loadTicketed(stop) {
 // How well an event suits the travel profile (for "For you").
 const EVENT_INTERESTS = {
   Concert: ['Live music'], Sports: ['Sports'], Festival: ['Festivals & events'], Food: ['Food & restaurants'],
-  Culture: ['Art', 'Museums & history'], Show: ['Art'],
+  Culture: ['Art', 'Museums & history'], Show: ['Art'], Market: ['Markets & shopping'],
 };
 function eventScore(e, profile = state.profile || {}) {
   const want = profile.interests || [];
@@ -2820,6 +2861,7 @@ function eventScore(e, profile = state.profile || {}) {
   }
   if (e.kind === 'Concert' && profile.nightlife === 'Not really my thing' && !want.includes('Live music')) score -= 1;
   if (/crowd/i.test(profile.avoid || '') && e.big && e.kind === 'Festival') score -= 1;
+  if (e.free && profile.budget === 'Shoestring') { score += 1; reasons.push('Free'); }
   if (e.kind === 'Holiday') score = 0;
   return { score, reasons };
 }
@@ -3141,29 +3183,29 @@ function parseGoNext(text = '') {
 const TRIP_EVENTS = [
   // Spain
   { cc: 'ES', city: 'Barcelona', from: '2027-01-15', to: '2027-01-24', name: 'Festa Major de Sant Antoni and the Tres Tombs parade', kind: 'Festival', tags: ['Local culture', 'Festivals & events'], big: true, confirm: true, note: 'Neighborhood festival with bonfires, the blessing of the animals and the horse-drawn Tres Tombs parade (usually the Saturday).' },
-  { cc: 'ES', city: 'Barcelona', weekly: true, name: 'FC Barcelona at Spotify Camp Nou', kind: 'Sports', tags: ['Sports'], note: 'Home league games most other weekends. Fixtures are set a few weeks ahead.', url: 'https://www.fcbarcelona.com/en/tickets' },
+  { cc: 'ES', city: 'Barcelona', weekly: true, name: 'FC Barcelona at Spotify Camp Nou', kind: 'Sports', days: [6, 0], tags: ['Sports'], note: 'Home league games most other weekends. Fixtures are set a few weeks ahead.', url: 'https://www.fcbarcelona.com/en/tickets' },
   { cc: 'ES', city: 'Madrid', from: '2027-02-01', to: '2027-02-03', name: 'Madrid Fusión', kind: 'Food', tags: ['Food & restaurants'], note: "One of the world's big chef congresses, at IFEMA. Mostly for the trade, but the city's restaurants run special menus around it." },
   { cc: 'ES', city: 'Madrid', from: '2027-02-06', to: '2027-02-07', name: 'Chinese New Year in Usera', kind: 'Festival', tags: ['Local culture', 'Festivals & events', 'Food & restaurants'], big: true, confirm: true, note: 'Fireworks on the 6th and a dragon and lion parade on the 7th in Pradolongo Park, plus street food in Madrid’s Chinatown. Programme out late January.' },
   { cc: 'ES', from: '2027-02-04', to: '2027-02-10', name: 'Carnival', kind: 'Festival', tags: ['Festivals & events', 'Nightlife'], big: true, note: "Parades and costumes across Spain (Cádiz has the biggest). Madrid ends it with the 'Burial of the Sardine' on Ash Wednesday, Feb 10." },
-  { cc: 'ES', city: 'Madrid', weekly: true, name: 'Real Madrid or Atlético at home', kind: 'Sports', tags: ['Sports'], note: 'One of the two usually plays at home each weekend (Bernabéu or Metropolitano).', url: 'https://www.realmadrid.com/en-US/tickets' },
+  { cc: 'ES', city: 'Madrid', weekly: true, name: 'Real Madrid or Atlético at home', kind: 'Sports', days: [6, 0], tags: ['Sports'], note: 'One of the two usually plays at home each weekend (Bernabéu or Metropolitano).', url: 'https://www.realmadrid.com/en-US/tickets' },
   { cc: 'ES', city: 'Madrid', from: '2027-03-03', to: '2027-03-07', name: 'ARCOmadrid', kind: 'Culture', tags: ['Art'], note: 'Big contemporary art fair at IFEMA; public days at the end.' },
   { cc: 'ES', city: 'Valencia', from: '2027-03-15', to: '2027-03-19', name: 'Las Fallas', kind: 'Festival', tags: ['Festivals & events'], big: true, note: 'Giant sculptures, fireworks and bonfires, all week.' },
   { cc: 'ES', from: '2027-03-21', to: '2027-03-28', name: 'Semana Santa (Holy Week)', kind: 'Festival', tags: ['Local culture'], note: 'Processions in every town, biggest in Andalusia. Easter Sunday is Mar 28.' },
   // Portugal
-  { cc: 'PT', city: 'Lisbon', weekly: true, name: 'Benfica or Sporting at home', kind: 'Sports', tags: ['Sports'], note: 'Lisbon’s two big clubs; one is usually at home on the weekend.', url: 'https://www.slbenfica.pt/en-us/bilhetes' },
-  { cc: 'PT', city: 'Porto', weekly: true, name: 'FC Porto at the Dragão', kind: 'Sports', tags: ['Sports'], note: 'Home league games most other weekends.', url: 'https://www.fcporto.pt/en' },
+  { cc: 'PT', city: 'Lisbon', weekly: true, name: 'Benfica or Sporting at home', kind: 'Sports', days: [6, 0], tags: ['Sports'], note: 'Lisbon’s two big clubs; one is usually at home on the weekend.', url: 'https://www.slbenfica.pt/en-us/bilhetes' },
+  { cc: 'PT', city: 'Porto', weekly: true, name: 'FC Porto at the Dragão', kind: 'Sports', days: [6, 0], tags: ['Sports'], note: 'Home league games most other weekends.', url: 'https://www.fcporto.pt/en' },
   // Morocco
   { cc: 'MA', from: '2027-02-08', to: '2027-03-09', name: 'Ramadan (expected)', kind: 'Festival', tags: ['Local culture'], big: true, note: 'Many cafés and restaurants close in daytime and some sights keep shorter hours. Evenings come alive after sunset (iftar). Be discreet eating and drinking in public during the day.' },
   // Italy
   { cc: 'IT', city: 'Rome', from: '2027-03-06', to: '2027-03-06', name: 'Six Nations rugby: Italy v France', kind: 'Sports', tags: ['Sports'], big: true, note: 'At the Stadio Olimpico, 3:10 pm. It’s your travel day to Prague, so it needs a later flight.', url: 'https://www.sixnationsrugby.com/en/m6n/fixtures' },
-  { cc: 'IT', city: 'Rome', weekly: true, name: 'Roma or Lazio at the Olimpico', kind: 'Sports', tags: ['Sports'], note: 'They share the stadium, so there’s usually a home game each weekend.', url: 'https://www.asroma.com/en/tickets' },
-  { cc: 'IT', city: 'Florence', weekly: true, name: 'Fiorentina at home', kind: 'Sports', tags: ['Sports'], note: 'Home league games most other weekends.', url: 'https://www.acffiorentina.com/en' },
+  { cc: 'IT', city: 'Rome', weekly: true, name: 'Roma or Lazio at the Olimpico', kind: 'Sports', days: [6, 0], tags: ['Sports'], note: 'They share the stadium, so there’s usually a home game each weekend.', url: 'https://www.asroma.com/en/tickets' },
+  { cc: 'IT', city: 'Florence', weekly: true, name: 'Fiorentina at home', kind: 'Sports', days: [6, 0], tags: ['Sports'], note: 'Home league games most other weekends.', url: 'https://www.acffiorentina.com/en' },
   // Central Europe and the Balkans
   { cc: 'CZ', city: 'Prague', from: '2027-02-27', to: '2027-04-18', name: 'Matějská pouť funfair', kind: 'Festival', tags: ['Festivals & events'], confirm: true, note: 'Prague’s big spring funfair at Výstaviště: rides, lights and gingerbread hearts.' },
   { cc: 'CZ', city: 'Prague', from: '2027-03-10', to: '2027-03-18', name: 'One World film festival', kind: 'Culture', tags: ['Art', 'Local culture'], note: 'Documentary festival in cinemas around the city, many films with English subtitles.' },
   { cc: 'AT', city: 'Vienna', weekly: true, name: 'Standing-room tickets at the State Opera', kind: 'Culture', tags: ['Art', 'Live music', 'Museums & history'], big: true, note: 'Cheap standing places go on sale shortly before most performances. One of the best-value nights in Europe.', url: 'https://www.wiener-staatsoper.at/en/' },
   { cc: 'HU', city: 'Budapest', from: '2027-03-15', to: '2027-03-15', name: 'National Day (1848 Revolution)', kind: 'Festival', tags: ['Local culture', 'Museums & history'], big: true, note: 'Flags and cockades everywhere, speeches and re-enactments at the National Museum, and free entry to some museums. Shops close.' },
-  { cc: 'HU', city: 'Budapest', weekly: true, name: 'Ferencváros at home', kind: 'Sports', tags: ['Sports'], note: 'Hungary’s biggest club; loud crowds and cheap tickets.', url: 'https://www.fradi.hu/en' },
+  { cc: 'HU', city: 'Budapest', weekly: true, name: 'Ferencváros at home', kind: 'Sports', days: [6, 0], tags: ['Sports'], note: 'Hungary’s biggest club; loud crowds and cheap tickets.', url: 'https://www.fradi.hu/en' },
   { cc: 'HR', from: '2027-03-25', to: '2027-03-26', name: 'Za Križen procession on Hvar', kind: 'Festival', tags: ['Local culture'], big: true, note: 'An all-night Holy Thursday procession linking six villages on Hvar, on UNESCO’s list. A ferry from Split.' },
   { cc: 'HR', city: 'Split', weekly: true, name: 'Hajduk Split at Poljud', kind: 'Sports', tags: ['Sports'], note: 'Famous fans (Torcida). Home league games most other weekends.', url: 'https://hajduk.hr/en' },
   { cc: 'HR', from: '2027-03-28', to: '2027-03-29', name: 'Easter', kind: 'Festival', tags: ['Local culture'], note: 'Easter Sunday and Monday: many shops and some sights close.' },
@@ -3177,6 +3219,59 @@ const TRIP_EVENTS = [
   { cc: 'VN', city: 'Hoi An', from: '2027-04-20', to: '2027-04-20', name: 'Full-moon lantern night', kind: 'Festival', tags: ['Local culture', 'Photography'], note: 'Electric lights go off in the old town and lanterns float on the river, every lunar month.' },
   { cc: 'VN', from: '2027-04-30', to: '2027-05-01', name: 'Reunification Day and Labour Day', kind: 'Festival', tags: ['Local culture'], big: true, note: 'Big holiday weekend with parades and fireworks in Ho Chi Minh City. Trains, buses and flights sell out.' },
   { cc: 'PH', from: '2027-05-01', to: '2027-05-31', name: 'Flores de Mayo and Santacruzan', kind: 'Festival', tags: ['Local culture', 'Festivals & events'], note: 'Flower festivals and evening processions in towns all month.' },
+  // Concerts already announced for these dates (from venue and ticket listings; check before buying)
+  { cc: 'ES', city: 'Barcelona', from: '2027-01-09', to: '2027-01-09', name: 'Carlos Ares', kind: 'Concert', genre: 'Spanish pop', where: 'Sant Jordi Club', note: 'Spanish singer-songwriter.' },
+  { cc: 'ES', city: 'Barcelona', from: '2027-01-16', to: '2027-01-16', name: 'Viva Suecia', kind: 'Concert', genre: 'Indie rock', where: 'Palau Sant Jordi', note: 'One of Spain’s biggest indie rock bands, on their new-album tour.' },
+  { cc: 'ES', city: 'Barcelona', from: '2027-01-21', to: '2027-01-21', name: 'Ferran Palau', kind: 'Concert', genre: 'Catalan pop', where: 'La Paloma', note: 'Dreamy Catalan pop in a historic old dance hall.' },
+  { cc: 'ES', city: 'Madrid', from: '2027-01-23', to: '2027-01-23', name: 'Barry B', kind: 'Concert', genre: 'Spanish hip hop', note: 'Madrid rapper, big with a young crowd.' },
+  { cc: 'ES', city: 'Madrid', from: '2027-01-26', to: '2027-01-28', name: 'TINI', kind: 'Concert', genre: 'Latin pop', where: 'Movistar Arena', note: 'Argentine pop star, three nights.' },
+  { cc: 'ES', city: 'Madrid', from: '2027-01-27', to: '2027-01-27', name: 'Los Enemigos', kind: 'Concert', genre: 'Spanish rock', note: 'Classic Madrid rock band.' },
+  { cc: 'ES', city: 'Madrid', from: '2027-01-29', to: '2027-01-29', name: 'Sidecars', kind: 'Concert', genre: 'Spanish rock', note: 'Madrid pop-rock band.' },
+  { cc: 'ES', city: 'Madrid', from: '2027-01-30', to: '2027-01-30', name: 'Carlos Ares', kind: 'Concert', genre: 'Spanish pop', note: 'Spanish singer-songwriter.' },
+  { cc: 'ES', city: 'Madrid', from: '2027-02-05', to: '2027-02-05', name: 'El Barrio', kind: 'Concert', genre: 'Flamenco pop', note: 'Flamenco-pop from Cádiz; a very Spanish night out.' },
+  { cc: 'PT', city: 'Porto', from: '2027-02-14', to: '2027-02-14', name: 'Mariza', kind: 'Concert', genre: 'Fado', where: 'Coliseu do Porto', big: true, note: 'The best-known fado singer alive, 9:30 pm on Valentine’s night. Tickets from about €85.' },
+  { cc: 'IT', city: 'Rome', from: '2027-03-04', to: '2027-03-05', name: 'Santa Cecilia orchestra', kind: 'Concert', genre: 'Classical', where: 'Auditorium Parco della Musica', tags: ['Art'], note: 'Rome’s great symphony orchestra in Renzo Piano’s concert halls.' },
+  { cc: 'CZ', city: 'Prague', from: '2027-03-03', to: '2027-04-13', name: 'Spectaculare festival', kind: 'Concert', genre: 'Electronic and audiovisual', tags: ['Nightlife', 'Art'], note: 'Concerts mixing music and visuals at venues around the city.' },
+  { cc: 'AT', city: 'Vienna', from: '2027-03-11', to: '2027-03-11', name: 'Vienna Symphony: The Firebird', kind: 'Concert', genre: 'Classical', where: 'Musikverein', tags: ['Art'], big: true, note: 'Stravinsky in the Golden Hall, one of the best-sounding rooms in the world. 7:30 pm.' },
+  { cc: 'AT', city: 'Vienna', from: '2027-03-12', to: '2027-03-12', name: 'Brahms Symphony No. 4', kind: 'Concert', genre: 'Classical', where: 'Konzerthaus', tags: ['Art'], note: '7:30 pm.' },
+  { cc: 'AT', city: 'Vienna', from: '2027-03-14', to: '2027-03-14', name: 'Beethoven Triple Concerto (matinee)', kind: 'Concert', genre: 'Classical', where: 'Konzerthaus', tags: ['Art'], note: '10:30 am, before you leave for Budapest.' },
+  { cc: 'TH', city: 'Bangkok', from: '2027-04-13', to: '2027-04-15', name: 'Songkran in Silom and Khao San Road', kind: 'Festival', tags: ['Festivals & events', 'Nightlife'], big: true, note: 'Bangkok’s two biggest water-fight street parties, day and night.' },
+  { cc: 'PH', city: 'Manila', from: '2027-05-15', to: '2027-05-16', name: 'Bruno Mars: The Romantic Tour', kind: 'Concert', genre: 'Pop', where: 'Philippine Arena', confirm: true, note: 'It’s your flight-home day, so this only works if you move the flight.' },
+  // Other dated things
+  { cc: 'IT', city: 'Rome', from: '2027-02-28', to: '2027-02-28', name: 'Free Sunday at the Vatican Museums', kind: 'Culture', tags: ['Museums & history', 'Art'], free: true, note: 'Free entry on the last Sunday of the month, 9 am to 2 pm (last entry 12:30). Lines are long, so go very early.' },
+  { cc: 'IT', city: 'Florence', from: '2027-02-24', to: '2027-03-07', name: 'Victor Man at Museo Novecento', kind: 'Culture', tags: ['Art'], note: 'Exhibition by the Romanian painter; closes Mar 7.' },
+  { cc: 'SI', city: 'Ljubljana', from: '2027-03-19', to: '2027-03-19', name: 'Open Kitchen (Odprta kuhna) opens', kind: 'Food', tags: ['Food & restaurants', 'Local culture'], big: true, confirm: true, note: 'Ljubljana’s Friday street-food market by the river usually opens on a Friday in mid-to-late March.' },
+  // Every week (or every night) while you're there
+  { cc: 'ES', city: 'Madrid', weekly: true, name: 'Free evenings at the Prado', kind: 'Culture', tags: ['Art', 'Museums & history'], free: true, big: true, note: 'Free for the last two hours: 6–8 pm Monday to Saturday, 5–7 pm Sunday.' },
+  { cc: 'ES', city: 'Madrid', weekly: true, name: 'Flamenco at a tablao', kind: 'Concert', genre: 'Flamenco', tags: ['Local culture'], note: 'Corral de la Morería or Las Carboneras, most nights. Book a day or two ahead.' },
+  { cc: 'ES', city: 'Madrid', weekly: true, name: 'Jazz at Café Central', kind: 'Concert', genre: 'Jazz', note: 'Live jazz every night in a small Art Deco café.' },
+  { cc: 'ES', city: 'Madrid', weekly: true, days: [0], name: 'El Rastro flea market', kind: 'Market', tags: ['Markets & shopping', 'Local culture'], free: true, note: 'Huge Sunday-morning street market in La Latina. Go before 11, then tapas nearby.' },
+  { cc: 'ES', city: 'Barcelona', weekly: true, name: 'Flamenco or jazz nights', kind: 'Concert', genre: 'Flamenco, jazz', tags: ['Local culture'], note: 'Tablao Cordobés for flamenco, Jamboree in Plaça Reial for jazz, most nights.' },
+  { cc: 'ES', city: 'Barcelona', weekly: true, days: [0], name: 'Sant Antoni Sunday market', kind: 'Market', tags: ['Markets & shopping'], free: true, note: 'Books, comics and old coins around the Sant Antoni market hall, Sunday mornings.' },
+  { cc: 'PT', city: 'Lisbon', weekly: true, name: 'Fado in Alfama', kind: 'Concert', genre: 'Fado', tags: ['Local culture'], big: true, note: 'Small taverns with live fado most nights. Try Tasca do Chico, or skip dinner-show prices and go late.' },
+  { cc: 'PT', city: 'Lisbon', weekly: true, days: [2, 6], name: 'Feira da Ladra flea market', kind: 'Market', tags: ['Markets & shopping'], free: true, note: 'Tuesday and Saturday mornings by the National Pantheon.' },
+  { cc: 'MA', city: 'Marrakech', weekly: true, name: 'Jemaa el-Fnaa after dark', kind: 'Culture', tags: ['Local culture', 'Food & restaurants'], free: true, big: true, note: 'The square fills with food stalls, musicians and storytellers every night (from after sunset in Ramadan).' },
+  { cc: 'IT', city: 'Rome', weekly: true, days: [0], name: 'Porta Portese flea market', kind: 'Market', tags: ['Markets & shopping'], free: true, note: 'Rome’s big Sunday-morning market in Trastevere.' },
+  { cc: 'IT', city: 'Rome', weekly: true, days: [3], name: 'Papal audience', kind: 'Culture', tags: ['Local culture', 'Museums & history'], free: true, note: 'Wednesday mornings in St Peter’s Square. Tickets are free but needed; ask a few weeks ahead.' },
+  { cc: 'CZ', city: 'Prague', weekly: true, name: 'Jazz at Reduta or AghaRTA', kind: 'Concert', genre: 'Jazz', note: 'Two classic cellar jazz clubs with live sets most nights.' },
+  { cc: 'CZ', city: 'Prague', weekly: true, days: [6], name: 'Náplavka farmers’ market', kind: 'Market', tags: ['Food & restaurants', 'Markets & shopping'], free: true, note: 'Saturday-morning food market on the riverbank.' },
+  { cc: 'CZ', city: 'Prague', weekly: true, days: [6, 0], name: 'Sparta or Slavia at home', kind: 'Sports', tags: ['Sports'], note: 'Prague’s two big football clubs; one is usually at home on the weekend.' },
+  { cc: 'AT', city: 'Vienna', weekly: true, days: [6], name: 'Naschmarkt flea market', kind: 'Market', tags: ['Markets & shopping'], free: true, note: 'Saturdays, at the end of the food market.' },
+  { cc: 'HU', city: 'Budapest', weekly: true, name: 'Ruin bars and live music', kind: 'Concert', genre: 'Live music', tags: ['Nightlife'], note: 'Szimpla Kert and the Jewish Quarter bars have bands and DJs most nights.' },
+  { cc: 'HU', city: 'Budapest', weekly: true, days: [0], name: 'Szimpla Sunday farmers’ market', kind: 'Market', tags: ['Food & restaurants', 'Markets & shopping'], free: true, note: 'Sunday-morning market inside the most famous ruin bar.' },
+  { cc: 'HU', city: 'Budapest', weekly: true, name: 'Hungarian State Opera', kind: 'Concert', genre: 'Opera and ballet', tags: ['Art'], note: 'One of Europe’s grandest opera houses, with cheap upper-tier seats.' },
+  { cc: 'HR', city: 'Split', weekly: true, name: 'Holy Week in Split', kind: 'Festival', tags: ['Local culture'], note: 'Processions through Diocletian’s Palace in the days before Easter (Mar 28).' },
+  { cc: 'TH', city: 'Bangkok', weekly: true, name: 'Muay Thai at Rajadamnern Stadium', kind: 'Sports', tags: ['Sports', 'Local culture'], big: true, note: 'The oldest Thai boxing stadium; fight nights most evenings.' },
+  { cc: 'LA', city: 'Luang Prabang', weekly: true, name: 'Night market and morning alms', kind: 'Culture', tags: ['Local culture', 'Markets & shopping', 'Photography'], free: true, note: 'Crafts market every evening on the main street. Monks collect alms at dawn: watch quietly from a distance, no flash.' },
+  { cc: 'VN', city: 'Hanoi', weekly: true, name: 'Water puppet show', kind: 'Culture', tags: ['Local culture'], note: 'Traditional puppets on water at Thang Long theatre, several shows a night.' },
+  { cc: 'VN', city: 'Hoi An', weekly: true, name: 'Night market and lantern boats', kind: 'Culture', tags: ['Local culture', 'Photography', 'Food & restaurants'], free: true, note: 'Every evening on An Hoi islet; float a paper lantern on the river.' },
+  { cc: 'KH', city: 'Siem Reap', weekly: true, name: 'Sunrise at Angkor Wat', kind: 'Culture', tags: ['Museums & history', 'Photography', 'Nature & hikes'], big: true, note: 'Be at the reflecting pools by about 5:15 am. The pass is sold at the official ticket office only.' },
+  { cc: 'KH', city: 'Siem Reap', weekly: true, name: 'Pub Street at night', kind: 'Concert', genre: 'Bars and live music', tags: ['Nightlife'], note: 'Cheap bars, street food and live bands every night.' },
+  { cc: 'VN', city: 'Hanoi', weekly: true, name: 'Ta Hien beer street', kind: 'Concert', genre: 'Street bars', tags: ['Nightlife', 'Food & restaurants'], note: 'Tiny plastic stools and fresh bia hoi in the Old Quarter, every night.' },
+  { cc: 'VN', city: 'Ho Chi Minh City', weekly: true, name: 'Bui Vien walking street', kind: 'Concert', genre: 'Bars and clubs', tags: ['Nightlife'], note: 'The city’s loudest backpacker strip, every night.' },
+  { cc: 'VN', city: 'Ho Chi Minh City', weekly: true, name: 'Ben Thanh night market', kind: 'Market', tags: ['Food & restaurants', 'Markets & shopping'], note: 'Street food stalls outside the old market hall each evening.' },
+  { cc: 'AL', city: 'Tirana', weekly: true, name: 'Blloku nights', kind: 'Concert', genre: 'Bars and clubs', tags: ['Nightlife'], note: 'Tirana’s café and bar district, busiest Thursday to Saturday.' },
+  { cc: 'KH', city: 'Siem Reap', weekly: true, name: 'Phare, the Cambodian Circus', kind: 'Show', tags: ['Art', 'Local culture'], big: true, note: 'Acrobatics and theatre by a social-enterprise school, nightly. Book a day ahead.' },
   { cc: 'CN', from: '2027-05-01', to: '2027-05-05', name: 'May Day Golden Week', kind: 'Festival', tags: [], note: 'One of the busiest travel weeks of the year: book trains early and expect crowds.' },
 ];
 const HOLIDAY_KEY = (cc, year) => `holidays:${cc}:${year}`;

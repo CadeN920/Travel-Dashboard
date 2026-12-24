@@ -586,7 +586,10 @@ dialog.sheet { padding: 0; width: min(520px, calc(100vw - 24px)); border-radius:
 .t-Show, .t-Event { background: linear-gradient(150deg, #6a3f4f, #3a222b); }
 .t-Culture { background: linear-gradient(150deg, #4a5670, #282f3e); }
 .t-Food { background: linear-gradient(150deg, #8a5a33, #4b311e); }
-.disc-extra { margin: 18px 0 0; font-size: .9rem; }
+.disc-extra { margin: 18px 0 0; font-size: .9rem; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.disc-extra-label { width: 100%; font-weight: 600; color: var(--text, #e8e6e3); }
+.disc-extra a { padding: 6px 12px; border: 1px solid rgba(255,255,255,.14); border-radius: 999px; text-decoration: none; color: inherit; }
+.disc-extra a:hover { border-color: rgba(255,255,255,.35); }
 /* An event's date is its tile: no icon behind it. */
 .disc-photo:has(.date-badge) .tile-icon { display: none; }
 .disc-photo:not(.has-photo) .date-badge { position: static; background: none; font-size: .78rem; padding: 0; }
