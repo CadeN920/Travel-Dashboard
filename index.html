@@ -420,14 +420,15 @@
   <dialog id="scrap-view" class="sheet">
     <img class="scrap-view-img" alt="" />
     <p id="scrap-view-text" class="scrap-view-text"></p>
+    <p id="scrap-view-cap" class="scrap-view-cap" hidden></p>
     <div class="todo-form">
       <p id="scrap-view-when" class="muted"></p>
-      <label id="scrap-caption-label">Caption <input id="scrap-caption" autocomplete="off" /></label>
-      <label>City <select id="scrap-view-stop"></select></label>
+      <label id="scrap-caption-label" class="owner-only">Caption <input id="scrap-caption" autocomplete="off" /></label>
+      <label class="owner-only">City <select id="scrap-view-stop"></select></label>
       <div class="dialog-actions">
-        <button type="button" id="scrap-delete" class="ghost danger">Delete</button>
-        <button type="button" id="scrap-fav-btn">Favorite</button>
-        <button type="button" id="scrap-save" class="primary">Save</button>
+        <button type="button" id="scrap-delete" class="ghost danger owner-only">Delete</button>
+        <button type="button" id="scrap-fav-btn" class="owner-only">Favorite</button>
+        <button type="button" id="scrap-save" class="primary owner-only">Save</button>
         <button type="button" id="scrap-view-close" class="ghost">Close</button>
       </div>
     </div>

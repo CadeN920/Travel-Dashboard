@@ -271,7 +271,7 @@ const sealTrip = (obj) => sealWith(vault.key, obj, { kdf: 'PBKDF2-SHA256', iter:
 // The family link's snapshot: no booking codes, links, notes or addresses, no to-dos,
 // profile, wishlist or the snapshot key itself.
 function familySnapshot(s) {
-  const { todos, todoState, profile, wishlist, notForMe, shareKey, money, asiaPlan, planSync, ...rest } = s;
+  const { todos, todoState, profile, wishlist, notForMe, shareKey, scrapKey, money, asiaPlan, planSync, ...rest } = s;
   // Exact addresses stay private too: family sees the place name and dates.
   return { ...rest, bookings: (s.bookings || []).map(({ confirmation, link, notes, address, ...b }) => b) };
 }
@@ -326,6 +326,8 @@ const viewToken = new URLSearchParams(location.search).get('view');
 const readOnly = !!viewToken;
 // An encrypted trip's family link carries its key after '#': ?view=…#k=…
 const shareKeyFromUrl = readOnly ? new URLSearchParams(location.hash.slice(1)).get('k') : null;
+// The scrapbook's key travels in the family link too ("&s=…"), never through the database.
+const scrapKeyFromUrl = readOnly ? new URLSearchParams(location.hash.slice(1)).get('s') : null;
 
 let state = readOnly ? defaultState() : load();
 let filter = 'all';
@@ -927,7 +929,8 @@ function showView(name) {
 }
 // The URL hash remembers the tab (#trip, #todos, …) so back/forward and refresh work.
 function goTo(name) {
-  const target = shareKeyFromUrl ? `v=${name}&k=${shareKeyFromUrl}` : name;
+  const keys = [shareKeyFromUrl && `k=${shareKeyFromUrl}`, scrapKeyFromUrl && `s=${scrapKeyFromUrl}`].filter(Boolean);
+  const target = keys.length ? [`v=${name}`, ...keys].join('&') : name;
   if (location.hash === `#${target}`) showView(name);
   else location.hash = target;
 }
@@ -3869,6 +3872,7 @@ async function signIn(create) {
     authDialog.close();
     await checkServer();
     await reconcile({ justSignedIn: true });
+    window.syncScrapbook?.(true);
   } catch (e) {
     showError('#auth-error', "Couldn't reach the server. Check your connection and try again.");
   }
@@ -3900,8 +3904,10 @@ $('#btn-signout').addEventListener('click', async () => {
 // ---------- sharing ----------
 
 const shareDialog = $('#share-dialog');
-const shareUrl = (token) => `${location.origin}${location.pathname}?view=${token}` +
-  (vault.key && state.shareKey ? `#k=${state.shareKey}` : '');
+const shareUrl = (token) => {
+  const keys = [vault.key && state.shareKey && `k=${state.shareKey}`, state.scrapKey && `s=${state.scrapKey}`].filter(Boolean);
+  return `${location.origin}${location.pathname}?view=${token}` + (keys.length ? `#${keys.join('&')}` : '');
+};
 
 async function renderShareDialog() {
   const isOwner = trip?.owner_id === user.id;
@@ -4206,6 +4212,7 @@ async function startSync() {
   if (user) {
     await checkServer();
     await reconcile();
+    window.syncScrapbook?.(true); // the scrapbook's backup and family copy
   }
 
   // Pick up changes made elsewhere when coming back to the app.

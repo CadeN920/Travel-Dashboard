@@ -54,3 +54,6 @@
 .scrap-tile, .scrap-tile * { white-space: normal; text-overflow: clip; } .scrap-tile { overflow: hidden; } .place-name { overflow-wrap: anywhere; }
 #scrap-wall { padding-bottom: 90px; }
 .scrap-menu > button > span:last-child { min-width: 0; white-space: normal; } .scrap-menu small { display: block; }
+.scrap-share { margin: 2px 0 14px; font-size: .86rem; max-width: 640px; }
+.scrap-view-cap { margin: 0; padding: 16px 22px 0; font-weight: 600; }
+.readonly #scrap-view .dialog-actions { justify-content: flex-end; }
