@@ -1,4 +1,4 @@
-// Wanderlog — a tiny travel tracker. Data lives in localStorage and, when
+// Open Atlas (formerly Wanderlog) — a tiny travel tracker. Data lives in localStorage and, when
 // signed in, is also synced to Supabase so every device sees the same trip.
 
 const STORAGE_KEY = 'wanderlog-v1';
@@ -581,7 +581,7 @@ function renderHeader() {
   const { name, start, end } = state.trip;
   $('#trip-name').textContent = name;
   $('#trip-dates').textContent = `${fmtDate(start)} – ${fmtDate(end)} · ${daysBetween(start, end)} days`;
-  document.title = `${name} · Wanderlog`;
+  document.title = `${name} · Open Atlas`;
 
   const total = daysBetween(start, end);
   const elapsed = daysBetween(start, toISO(today()));
@@ -1004,18 +1004,20 @@ function renderBookings() {
 
 // ---------- views: Home · Trip · Bookings · To-dos · Profile ----------
 
-const VIEWS = ['home', 'trip', 'discover', 'bookings', 'budget', 'todos', 'profile', 'planner'];
+const VIEWS = ['home', 'trip', 'discover', 'scrapbook', 'bookings', 'budget', 'todos', 'profile', 'planner'];
 const PRIVATE_VIEWS = ['discover', 'budget', 'todos', 'profile', 'planner']; // not shown on the family link
 
 function showView(name) {
   if (!VIEWS.includes(name) || (readOnly && PRIVATE_VIEWS.includes(name))) name = 'home';
   VIEWS.forEach((v) => { $(`#view-${v}`).hidden = v !== name; });
+  // Bookings, Profile and the planner live in the You menu; the planner sits under Trip.
   const navName = name === 'planner' ? 'trip' : name;
   document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === navName));
   window.scrollTo({ top: 0 });
   if (name === 'discover') openDiscover();
   if (name === 'budget') refreshRates();
   if (name === 'planner') renderPlanner();
+  if (name === 'scrapbook' && typeof renderScrapbook === 'function') renderScrapbook();
 }
 // The URL hash remembers the tab (#trip, #todos, …) so back/forward and refresh work.
 function goTo(name) {
@@ -3346,7 +3348,7 @@ $('#file-import').addEventListener('change', async (e) => {
     save();
     render(true);
   } catch {
-    alert("That file doesn't look like a Wanderlog backup.");
+    alert("That file doesn't look like an Open Atlas backup.");
   }
   e.target.value = '';
 });
@@ -4103,7 +4105,7 @@ function parseChanges(text) {
   } catch {
     throw new Error("That doesn't look like a changes block. Copy the whole thing, from the first { to the last }.");
   }
-  if (!data || typeof data !== 'object' || data['wanderlog-changes'] !== 1) throw new Error("That isn't a Wanderlog changes block.");
+  if (!data || typeof data !== 'object' || data['wanderlog-changes'] !== 1) throw new Error("That isn't an Open Atlas changes block.");
   return data;
 }
 
@@ -4267,7 +4269,7 @@ let planCheckedAt = 0;
 let planOffer = null; // { data, modified, name }
 
 function planScript(key, folderId, prefix, sheetId) {
-  return `// Wanderlog: lets your Wanderlog app read your newest plan file.
+  return `// Open Atlas: lets your Open Atlas app read your newest plan file.
 // It only reads one folder and only answers when the app sends this key.
 const KEY = ${JSON.stringify(key)};
 const FOLDER_ID = ${JSON.stringify(folderId)};

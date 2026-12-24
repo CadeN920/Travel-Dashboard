@@ -1,0 +1,162 @@
+/* =====================================================================
+   Open Atlas theme
+   Loaded after style.css: it sets the look (dark, editorial, pine green,
+   Fraunces + Inter) and holds the redesigned views. style.css keeps the
+   layout rules this file builds on.
+   ===================================================================== */
+
+:root {
+  --bg: #0c110f;
+  --panel: #141b18;
+  --panel-2: #18211d;
+  --ink: #f2f5f3;
+  --muted: #b4c4bc;
+  --faint: #7f9188;
+  --line: #22302a;
+  --line-2: #1c2622;
+  --hover: #1b2520;
+  --accent: #4fae86;          /* pine green */
+  --accent-ink: #0c110f;      /* text on green */
+  --accent-soft: rgba(79, 174, 134, .14);
+  --accent-2: #8fd3b4;
+  --amber: #e6b35c;           /* the only warning color: overdue, not booked */
+  --warn: #e6b35c;
+  --good: #4fae86;
+  --danger: #ef7d6b;
+  --violet: #4fae86;
+  --grad: #4fae86;
+  /* Region colors stay distinct but sit in the same calm range. */
+  --europe: #6fa3c7;
+  --africa: #4fae86;
+  --asia: #d09a5c;
+  --radius: 16px;
+  --shadow: none;
+  --shadow-lg: 0 18px 50px rgba(0, 0, 0, .55);
+  --glow: none;
+  --serif: "Fraunces", Georgia, "Times New Roman", serif;
+  --sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+body {
+  font-family: var(--sans);
+  background: var(--bg);
+  color: var(--ink);
+}
+::selection { background: rgba(79, 174, 134, .35); }
+
+h1, .page-head h2, .serif { font-family: var(--serif); font-weight: 400; letter-spacing: -.01em; }
+h1 { font-size: 2.1rem; }
+.page-head h2 { font-size: 2.2rem; font-weight: 400; line-height: 1.05; }
+.card-head h2 { font-family: var(--serif); font-weight: 400; font-size: 1.25rem; letter-spacing: 0; }
+.muted { color: var(--muted); }
+
+/* ---------- buttons, chips, inputs ---------- */
+
+button, .button { background: var(--panel-2); border-color: var(--line); min-height: 40px; }
+button:hover, .button:hover { background: var(--hover); }
+.primary {
+  background: var(--accent); border: 1px solid var(--accent); color: var(--accent-ink);
+  font-weight: 650; box-shadow: none; border-radius: 999px; padding: 9px 18px;
+}
+.primary:hover { background: #5cbd94; filter: none; box-shadow: none; opacity: 1; }
+.ghost { background: transparent; border-color: transparent; }
+.link { color: var(--accent); }
+input, select, textarea { background: var(--bg); border-color: var(--line); }
+input:focus, select:focus, textarea:focus { outline: 2px solid rgba(79, 174, 134, .55); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.chip { border-radius: 999px; min-height: 36px; padding: 6px 14px; color: var(--muted); background: transparent; }
+.chip.active, .star.on, .opt input:checked + span {
+  background: var(--accent); border-color: var(--accent); color: var(--accent-ink); box-shadow: none;
+}
+.tab.active { background: var(--panel-2); }
+.badge { background: var(--accent); color: var(--accent-ink); }
+.pill { background: var(--panel-2); }
+.pill.ok { color: var(--accent); }
+.pill.close { color: var(--amber); }
+.pill.over { color: var(--danger); }
+
+/* ---------- surfaces ---------- */
+
+.card, .stat, .rec, .next-card, .timeline, .view-banner, .gauge {
+  background: var(--panel); border: 1px solid var(--line); box-shadow: none;
+}
+.next-card:hover, .rec:hover, .stat:hover, .gauge[data-goto]:hover {
+  transform: none; border-color: #2f4239; box-shadow: none;
+}
+dialog { background: var(--panel); border-color: var(--line); color: var(--ink); }
+dialog::backdrop { background: rgba(4, 7, 6, .72); backdrop-filter: blur(3px); }
+.ring-arc { filter: none; }
+.countdown-num { background: none; color: var(--ink); -webkit-background-clip: initial; background-clip: initial; filter: none; font-family: var(--serif); font-weight: 400; }
+.eyebrow, .next-label { color: var(--accent-2); }
+.exp-cat { color: var(--accent-2); }
+.leaflet-container { background: #0f1613; }
+.hero-card { background: var(--panel); border-color: var(--line); box-shadow: none; }
+.trip-timeline .seg.Europe, .trip-timeline .seg.Africa, .trip-timeline .seg.Asia { box-shadow: none; }
+.trip-timeline .seg.current { box-shadow: 0 0 0 2px var(--ink); }
+.nav-count { background: var(--amber); color: var(--accent-ink); }
+
+/* ---------- top bar and the You menu ---------- */
+
+.topbar { background: transparent; border: none; padding: 14px 20px; }
+.brand .wordmark { font-family: var(--serif); font-weight: 400; font-size: 1.35rem; letter-spacing: 0; }
+.logo { background: none; box-shadow: none; color: var(--accent); width: 28px; height: 28px; }
+.logo .i { width: 24px; height: 24px; }
+.actions { gap: 8px; }
+.you-btn {
+  width: 42px; height: 42px; padding: 0; border-radius: 50%;
+  display: grid; place-items: center; background: var(--panel-2); border: 1px solid var(--line);
+}
+.you-btn .i { width: 20px; height: 20px; }
+.add-stop { color: var(--accent); }
+.you-menu { min-width: 248px; padding: 8px; background: var(--panel-2); border-color: var(--line); }
+.you-menu .menu-label {
+  margin: 8px 12px 4px; font: 700 .68rem var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--faint);
+}
+.you-menu button, .you-menu .button { min-height: 44px; display: flex; flex-direction: column; justify-content: center; gap: 1px; }
+.you-menu small { color: var(--faint); font-size: .74rem; font-weight: 400; }
+.readonly .owner-only { display: none !important; }
+
+/* ---------- section nav: six tabs ---------- */
+
+.nav { background: var(--bg); border-color: var(--line); backdrop-filter: none; }
+.nav-item { color: var(--muted); min-height: 44px; }
+.nav-item:hover { background: var(--hover); color: var(--ink); }
+.nav-item.active { color: var(--accent); background: var(--accent-soft); box-shadow: none; }
+.nav-item.active .nav-icon { color: var(--accent); filter: none; stroke-width: 1.9; }
+.nav-brand { font-family: var(--serif); font-weight: 400; font-size: 1.4rem; }
+
+@media (min-width: 861px) {
+  body { padding-left: 220px; }
+  .nav { width: 220px; padding: 22px 14px; }
+  .nav-item { font-size: .95rem; padding: 11px 14px; }
+  .nav-item.active { box-shadow: none; }
+}
+
+@media (max-width: 860px) {
+  body { padding-bottom: calc(74px + env(safe-area-inset-bottom)); }
+  .nav {
+    background: var(--panel); border-top: 1px solid var(--line); box-shadow: none;
+    padding: 8px 2px calc(8px + env(safe-area-inset-bottom));
+  }
+  /* Six tabs with icon and label, sized so all fit a 375px phone. */
+  .nav-item { min-width: 0; padding: 4px 0; font-size: .66rem; gap: 3px; letter-spacing: -.01em; }
+  .nav-item.active { background: none; }
+  .nav-icon { width: 23px; height: 23px; }
+  .topbar { padding: 10px 14px; }
+  .brand .wordmark { display: inline; font-size: 1.25rem; }
+  .add-stop .label { display: none; }
+  h1 { font-size: 1.8rem; }
+  .page-head h2 { font-size: 2rem; }
+}
+
+/* ---------- page widths ---------- */
+
+.page.wide { max-width: 1180px; }
+
+/* ---------- motion ---------- */
+
+@media (prefers-reduced-motion: no-preference) {
+  .fade-in { animation: fadeIn .35s ease both; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+}
