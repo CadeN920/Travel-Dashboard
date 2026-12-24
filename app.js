@@ -4546,3 +4546,20 @@ function renderOverviewCard(sheet, appSpent) {
   $('#budget-sheet-app').textContent = appSpent
     ? `The ${usd(appSpent)} logged in the app below isn't in your sheet's totals. Copy those US$ amounts into your Spending Log so everything stays in one place.` : '';
 }
+
+// Replace the script's secret key (e.g. after it showed up in a screenshot).
+$('#btn-key-rotate').addEventListener('click', async (e) => {
+  const sync = state.planSync;
+  showError('#plan-sync-error', '');
+  if (!sync) return;
+  if (!sync.folder) {
+    return showError('#plan-sync-error', 'First fill in the plan folder under "Budget spreadsheet" and copy that script once, so the app knows your folder.');
+  }
+  if (!confirm('Make a new secret key? Updates stop until you paste the new script and deploy a new version.')) return;
+  const key = newPlanKey();
+  state.planSync = { ...sync, key };
+  save();
+  await navigator.clipboard.writeText(planScript(key, sync.folder, sync.prefix, sync.sheet));
+  e.target.textContent = 'New key made, script copied ✓';
+  setTimeout(() => { e.target.textContent = 'Make a new key and copy the script'; }, 4000);
+});
