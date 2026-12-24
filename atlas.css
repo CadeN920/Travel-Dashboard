@@ -359,6 +359,9 @@ dialog::backdrop { background: rgba(4, 7, 6, .72); backdrop-filter: blur(3px); }
 .city-card.past { opacity: .82; }
 .city-card.flash { box-shadow: 0 0 0 2px var(--accent); }
 .city-card.idea { border-style: dashed; }
+.stop-num { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: .8rem; font-weight: 700; background: rgba(79,174,134,.14); color: var(--accent); }
+.city-card.past .stop-num { background: rgba(255,255,255,.06); color: var(--muted, #9aa); }
+.country-row .city-body .muted { line-height: 1.45; }
 .now-pill { background: var(--accent); color: var(--accent-ink); border-radius: 999px; padding: 3px 10px; font-size: .76rem; font-weight: 700; }
 .soft-pill { border: 1px solid var(--line); color: var(--muted); border-radius: 999px; padding: 3px 10px; font-size: .76rem; }
 .hop { display: flex; align-items: center; gap: 10px; padding: 8px 0 8px 22px; margin-left: 20px; border-left: 2px solid var(--line); font-size: .9rem; min-height: 46px; }
