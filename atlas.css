@@ -288,6 +288,8 @@ dialog::backdrop { background: rgba(4, 7, 6, .72); backdrop-filter: blur(3px); }
 .atlas .apin.later circle { fill: #0c110f; stroke: rgba(180,196,188,.7); stroke-width: 1.6; }
 .atlas .apin .pulse { fill: rgba(79,174,134,.18); stroke: rgba(79,174,134,.45); stroke-width: 1; }
 .atlas .pin-label { font: 600 11px var(--sans); fill: #dfe8e3; text-anchor: middle; paint-order: stroke; stroke: #0a0f0d; stroke-width: 3px; pointer-events: none; }
+.atlas .apin.numbered circle { stroke: rgba(79,174,134,.8); }
+.atlas .pin-num { font: 700 9px var(--sans); fill: var(--accent); text-anchor: middle; pointer-events: none; }
 .atlas .apin.later .pin-label { fill: rgba(200,212,206,.7); font-weight: 500; font-size: 10px; }
 .atlas .pin-label.now { font: 400 15px var(--serif); fill: #fff; }
 .atlas .apin.highlight .pin-ring, .atlas .apin.highlight circle { stroke: #fff; }

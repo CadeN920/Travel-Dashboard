@@ -111,7 +111,16 @@
   async function draw(el, opts = {}) {
     const world = await loadWorld().catch(() => null);
     if (!world) { el.innerHTML = '<p class="empty">The map could not load.</p>'; return; }
-    const stops = sortedStops().filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lng) && (s.lat || s.lng));
+    const real = sortedStops().filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lng) && (s.lat || s.lng));
+    // Same rows as the Trip list: unbooked stretches in one country become one
+    // numbered country pin (at the middle of its cities).
+    const stops = stopRows(real).map((r, i) => {
+      const f = r.stops[0];
+      const base = { ...f, num: i + 1 };
+      if (!r.group) return base;
+      const avg = (k) => r.stops.reduce((a, x) => a + x[k], 0) / r.stops.length;
+      return { ...base, name: f.country, lat: avg('lat'), lng: avg('lng'), depart: r.stops.at(-1).depart, status: 'tentative', group: true };
+    });
     if (!stops.length) { el.innerHTML = '<p class="empty">Add stops to see your route.</p>'; return; }
     const t = toISO(today());
     const status = (s) => stopStatus(s); // past | current | upcoming
@@ -159,7 +168,8 @@
 
     // Country names in italic Fraunces, for trip countries in view.
     if (!opts.compact) {
-      const labels = trip.map(({ c }) => {
+      const pinned = new Set(stops.filter((s) => s.group).map((s) => shapeName(s.country)));
+      const labels = trip.filter(({ c }) => !pinned.has(c.name)).map(({ c }) => {
         const p = labelPoint(c);
         if (!p) return '';
         const [x, y] = proj(p);
@@ -198,7 +208,9 @@
       const name = escapeHTML(s.name);
       const hl = opts.highlight === s.id ? ' highlight' : '';
       if (st === 'upcoming') {
-        pins.push(`<g class="apin later${hl}" data-id="${s.id}" transform="translate(${x.toFixed(1)},${y.toFixed(1)})"><circle r="4.5"/><text y="-9" class="pin-label">${name}</text></g>`);
+        pins.push(opts.compact
+          ? `<g class="apin later${hl}" data-id="${s.id}" transform="translate(${x.toFixed(1)},${y.toFixed(1)})"><circle r="4.5"/><text y="-9" class="pin-label">${name}</text></g>`
+          : `<g class="apin later numbered${hl}" data-id="${s.id}" transform="translate(${x.toFixed(1)},${y.toFixed(1)})"><circle r="8"/><text y="3.2" class="pin-num">${s.num}</text><text y="-12" class="pin-label">${name}</text></g>`);
       } else {
         const r = st === 'current' ? 13 : 9;
         pins.push(`<g class="apin ${st}${hl}" data-id="${s.id}" transform="translate(${x.toFixed(1)},${y.toFixed(1)})">
@@ -207,7 +219,7 @@
           <circle r="${r + 2}" class="pin-ring"/>
           <circle r="${r}" class="fill"/>
           <image data-photo="${s.id}" x="${-r}" y="${-r}" width="${r * 2}" height="${r * 2}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${id}-c-${s.id})"/>
-          <text y="${-r - 7}" class="pin-label${st === 'current' ? ' now' : ''}">${name}</text></g>`);
+          <text y="${-r - 7}" class="pin-label${st === 'current' ? ' now' : ''}">${opts.compact ? '' : `${s.num} · `}${name}</text></g>`);
       }
     });
     parts.push(`<g class="pins">${pins.join('')}</g>`);
