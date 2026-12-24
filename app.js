@@ -2724,17 +2724,17 @@ const fmtRange = (from, to) => (from === to ? fmtDate(from)
   : from.slice(0, 7) === to.slice(0, 7) ? `${fmtDate(from)}–${parseDate(to).getDate()}` : `${fmtDate(from)} – ${fmtDate(to)}`);
 // City event calendars. Only pages that exist for that city; Songkick works everywhere.
 const WHATS_ON = {
-  Barcelona: [['Time Out', 'https://www.timeout.com/barcelona']],
-  Madrid: [['Madrid tourism calendar', 'https://www.esmadrid.com/agenda'], ['Time Out', 'https://www.timeout.com/madrid']],
-  Lisbon: [['Time Out', 'https://www.timeout.com/lisbon']],
-  Porto: [['Time Out', 'https://www.timeout.com/porto']],
-  Rome: [['Rome tourism: music', 'https://www.turismoroma.it/en/tipo-evento/music'], ['Time Out', 'https://www.timeout.com/rome']],
+  Barcelona: [['Time Out', 'https://www.timeout.com/barcelona'], ['Resident Advisor (clubs)', 'https://ra.co/events/es/barcelona']],
+  Madrid: [['Madrid tourism calendar', 'https://www.esmadrid.com/agenda'], ['Time Out', 'https://www.timeout.com/madrid'], ['Resident Advisor (clubs)', 'https://ra.co/events/es/madrid']],
+  Lisbon: [['Time Out', 'https://www.timeout.com/lisbon'], ['Resident Advisor (clubs)', 'https://ra.co/events/pt/lisbon']],
+  Porto: [['Time Out', 'https://www.timeout.com/porto'], ['Resident Advisor (clubs)', 'https://ra.co/events/pt/porto']],
+  Rome: [['Rome tourism: music', 'https://www.turismoroma.it/en/tipo-evento/music'], ['Time Out', 'https://www.timeout.com/rome'], ['Resident Advisor (clubs)', 'https://ra.co/events/it/rome']],
   Florence: [['Florence tourism calendar', 'https://www.feelflorence.it/en/events']],
-  Prague: [['Prague concerts calendar', 'https://prague.eu/en/akce-kategorie/concerts'], ['Time Out', 'https://www.timeout.com/prague']],
-  Vienna: [['Vienna tourism calendar', 'https://www.wien.info/en/now-on/events'], ['Time Out', 'https://www.timeout.com/vienna']],
-  Budapest: [['Time Out', 'https://www.timeout.com/budapest']],
+  Prague: [['Prague concerts calendar', 'https://prague.eu/en/akce-kategorie/concerts'], ['Time Out', 'https://www.timeout.com/prague'], ['Resident Advisor (clubs)', 'https://ra.co/events/cz/prague']],
+  Vienna: [['Vienna tourism calendar', 'https://www.wien.info/en/now-on/events'], ['Time Out', 'https://www.timeout.com/vienna'], ['Resident Advisor (clubs)', 'https://ra.co/events/at/vienna']],
+  Budapest: [['Time Out', 'https://www.timeout.com/budapest'], ['Resident Advisor (clubs)', 'https://ra.co/events/hu/budapest']],
   Ljubljana: [['Ljubljana tourism calendar', 'https://www.visitljubljana.com/en/visitors/events/events-in-ljubljana/']],
-  Bangkok: [['Time Out', 'https://www.timeout.com/bangkok']],
+  Bangkok: [['Time Out', 'https://www.timeout.com/bangkok'], ['Resident Advisor (clubs)', 'https://ra.co/events/th/bangkok']],
 };
 // For a stop named after a country, the cities it most likely means.
 const WHATS_ON_COUNTRY = {
@@ -2762,7 +2762,7 @@ async function loadEvents(stop) {
   const place = `${stop.name} ${stop.guidePlace || ''}`.toLowerCase();
   // A stop named after its country ("Italy") covers all of that country's cities.
   const countryStop = stop.name.trim().toLowerCase() === (stop.country || '').trim().toLowerCase();
-  const cityOk = (e) => !e.city || place.includes(e.city.toLowerCase()) || countryStop;
+  const cityOk = (e) => !e.city || place.includes(e.city.toLowerCase()) || (e.match || []).some((m) => place.includes(m)) || countryStop;
   // Weekdays the stay covers (0 = Sunday), for things that only happen on some days.
   const stayDays = new Set();
   for (let d = parseDate(stop.arrive); toISO(d) <= stop.depart && stayDays.size < 7; d = addDays(d, 1)) stayDays.add(d.getDay());
@@ -3261,6 +3261,17 @@ const TRIP_EVENTS = [
   { cc: 'HU', city: 'Budapest', weekly: true, days: [0], name: 'Szimpla Sunday farmers’ market', kind: 'Market', tags: ['Food & restaurants', 'Markets & shopping'], free: true, note: 'Sunday-morning market inside the most famous ruin bar.' },
   { cc: 'HU', city: 'Budapest', weekly: true, name: 'Hungarian State Opera', kind: 'Concert', genre: 'Opera and ballet', tags: ['Art'], note: 'One of Europe’s grandest opera houses, with cheap upper-tier seats.' },
   { cc: 'HR', city: 'Split', weekly: true, name: 'Holy Week in Split', kind: 'Festival', tags: ['Local culture'], note: 'Processions through Diocletian’s Palace in the days before Easter (Mar 28).' },
+  // Club nights and electronic music (for the nightlife answer in your profile)
+  { cc: 'ES', city: 'Barcelona', weekly: true, days: [5, 6], name: 'Club night at Razzmatazz', kind: 'Concert', genre: 'Electronic, indie', tags: ['Nightlife'], note: 'Five rooms in an old warehouse; the big Friday and Saturday night in the city. Starts after 1 am.' },
+  { cc: 'ES', city: 'Barcelona', weekly: true, days: [5, 6], name: 'Techno at Input or Moog', kind: 'Concert', genre: 'Techno, house', tags: ['Nightlife'], note: 'Input (Montjuïc) for bigger DJs, Moog for a tiny sweaty room off the Rambla.' },
+  { cc: 'ES', city: 'Madrid', weekly: true, days: [6], name: 'Techno at Fabrik', kind: 'Concert', genre: 'Techno', tags: ['Nightlife'], note: 'Spain’s best-known techno club, outside the city in Humanes; special buses on big nights.' },
+  { cc: 'ES', city: 'Madrid', weekly: true, days: [4, 5, 6], name: 'House at Mondo Disko or Teatro Kapital', kind: 'Concert', genre: 'House, techno', tags: ['Nightlife'], note: 'Mondo for underground DJs, Kapital for seven floors of a big-night-out.' },
+  { cc: 'PT', city: 'Lisbon', weekly: true, days: [4, 5, 6], name: 'Lux Frágil', kind: 'Concert', genre: 'Electronic', tags: ['Nightlife'], big: true, note: 'One of Europe’s great clubs, on the river with a rooftop at sunrise. Thursday to Saturday.' },
+  { cc: 'IT', city: 'Rome', weekly: true, days: [5, 6], name: 'Club night in Testaccio or at Goa', kind: 'Concert', genre: 'Electronic', tags: ['Nightlife'], note: 'Testaccio’s bars and clubs; Goa for techno.' },
+  { cc: 'CZ', city: 'Prague', weekly: true, name: 'Cross Club', kind: 'Concert', genre: 'Electronic, drum and bass', tags: ['Nightlife', 'Art'], note: 'A club built out of scrap-metal sculptures, with DJs most nights.' },
+  { cc: 'AT', city: 'Vienna', weekly: true, days: [4, 5, 6], name: 'Techno at Grelle Forelle', kind: 'Concert', genre: 'Techno, house', tags: ['Nightlife'], note: 'Vienna’s best club, on the Danube Canal.' },
+  { cc: 'HU', city: 'Budapest', weekly: true, days: [5, 6], name: 'Club night at Akvárium', kind: 'Concert', genre: 'Electronic, live', tags: ['Nightlife'], note: 'Under a glass-bottomed pool in the city centre, with gigs and DJs.' },
+  { cc: 'TH', city: 'Koh Phangan', match: ['phangan', 'island', 'samui', 'koh tao'], weekly: true, name: 'Koh Phangan party nights', kind: 'Concert', genre: 'Electronic', tags: ['Nightlife'], big: true, note: 'Jungle and beach parties most nights, and the Half Moon Festival about a week either side of each full moon. Your stay misses the Full Moon Party (Apr 21).' },
   { cc: 'TH', city: 'Bangkok', weekly: true, name: 'Muay Thai at Rajadamnern Stadium', kind: 'Sports', tags: ['Sports', 'Local culture'], big: true, note: 'The oldest Thai boxing stadium; fight nights most evenings.' },
   { cc: 'LA', city: 'Luang Prabang', weekly: true, name: 'Night market and morning alms', kind: 'Culture', tags: ['Local culture', 'Markets & shopping', 'Photography'], free: true, note: 'Crafts market every evening on the main street. Monks collect alms at dawn: watch quietly from a distance, no flash.' },
   { cc: 'VN', city: 'Hanoi', weekly: true, name: 'Water puppet show', kind: 'Culture', tags: ['Local culture'], note: 'Traditional puppets on water at Thang Long theatre, several shows a night.' },
