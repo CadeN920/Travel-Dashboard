@@ -339,6 +339,36 @@
     });
   }
 
+  // Photos for many Wikipedia articles in one request (Discover cards).
+  // Returns { title: url }. Cached with the place photos.
+  async function wikiPhotos(titles, width = 480) {
+    const out = {};
+    const need = [];
+    titles.forEach((t) => {
+      const hit = photoCache[`wp:${t}|${width}`];
+      if (hit && Date.now() - hit.at < PHOTO_DAYS * 864e5) out[t] = hit.url;
+      else need.push(t);
+    });
+    for (let i = 0; i < need.length; i += 40) {
+      const chunk = need.slice(i, i + 40);
+      try {
+        const url = `https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*&redirects=1&prop=pageimages&piprop=thumbnail|name&pithumbsize=${width}&titles=${encodeURIComponent(chunk.join('|'))}`;
+        const r = await fetch(url).then((x) => x.json());
+        const back = {};
+        (r?.query?.redirects || []).concat(r?.query?.normalized || []).forEach((m) => { back[m.to] = m.from; });
+        (r?.query?.pages || []).forEach((p) => {
+          const asked = back[p.title] ? (back[back[p.title]] || back[p.title]) : p.title;
+          const good = p.thumbnail?.source && !COLLAGE.test(p.pageimage || '');
+          photoCache[`wp:${asked}|${width}`] = { url: good ? p.thumbnail.source : '', at: Date.now() };
+          if (good) out[asked] = p.thumbnail.source;
+        });
+        chunk.forEach((t) => { photoCache[`wp:${t}|${width}`] ??= { url: '', at: Date.now() }; });
+      } catch { /* offline: icons stand in */ }
+    }
+    savePhotos();
+    return out;
+  }
+
   // ---------- weather (°F) ----------
 
   const WEATHER_KEY = 'openatlas-weather-v1';
@@ -376,5 +406,5 @@
     }
   }
 
-  window.Atlas = { draw, placePhoto, setPhoto, weather, shapeName };
+  window.Atlas = { draw, placePhoto, setPhoto, weather, shapeName, wikiPhotos };
 })();

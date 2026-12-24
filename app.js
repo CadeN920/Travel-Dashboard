@@ -95,6 +95,7 @@ function defaultState() {
     todoState: {},
     profile: {},
     wishlist: [],
+    notForMe: [],
     money: { budget: null, expenses: [], extras: [] },
     asiaPlan: null,
     planSync: null,
@@ -169,6 +170,7 @@ function migrate(data) {
     w.lat = w.lat == null ? null : num(w.lat);
     w.lng = w.lng == null ? null : num(w.lng);
   });
+  data.notForMe = (Array.isArray(data.notForMe) ? data.notForMe : []).map(str).slice(0, 2000); // Discover picks you hid
   data.todos ??= [];        // your own tasks
   data.todoState ??= {};    // suggested reminders you've ticked off or dismissed
   data.profile ??= {};      // travel-preferences quiz answers
@@ -266,11 +268,12 @@ async function openWith(key, box) {
 }
 const sealTrip = (obj) => sealWith(vault.key, obj, { kdf: 'PBKDF2-SHA256', iter: vault.iter, salt: toB64(vault.salt) });
 
-// The family link's snapshot: no booking codes, links or notes, no to-dos,
+// The family link's snapshot: no booking codes, links, notes or addresses, no to-dos,
 // profile, wishlist or the snapshot key itself.
 function familySnapshot(s) {
-  const { todos, todoState, profile, wishlist, shareKey, money, asiaPlan, planSync, ...rest } = s;
-  return { ...rest, bookings: (s.bookings || []).map(({ confirmation, link, notes, ...b }) => b) };
+  const { todos, todoState, profile, wishlist, notForMe, shareKey, money, asiaPlan, planSync, ...rest } = s;
+  // Exact addresses stay private too: family sees the place name and dates.
+  return { ...rest, bookings: (s.bookings || []).map(({ confirmation, link, notes, address, ...b }) => b) };
 }
 const newShareKey = () => toB64url(crypto.getRandomValues(new Uint8Array(32)));
 const shareCryptoKey = (k) => crypto.subtle.importKey('raw', fromB64url(k), 'AES-GCM', false, ['encrypt', 'decrypt']);
@@ -2401,115 +2404,316 @@ const mapsLink = (l, place) => l.lat && l.lng
   : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${l.name}, ${place}`)}`;
 
 // ---- rendering ----
+//
+// Tabs say when: Don't miss (dated things during your stay), Anytime (the
+// best places, ranked for you), Day trips, Nearby (close to the centre).
+// Sub-tabs say what, with counts. Cards stay light: a photo or icon, the
+// type, the name, one line and two facts. Tap for the full sheet.
+
+const DISC_TABS = [['dont', "Don't miss"], ['any', 'Anytime'], ['trips', 'Day trips'], ['near', 'Nearby']];
+Object.assign(discover, { tab: 'any', sub: 'top', events: [] });
+
+const OUTDOOR_RE = /\bpark\b|garden|beach|hike|hiking|trail|viewpoint|miradouro|lookout|nature|mountain|lake|waterfall|river walk|promenade|cliff|canyon/i;
+const NIGHT_RE = /\bbar\b|\bpub\b|club|cocktail|nightlife|live music|jazz|fado|flamenco|rooftop/i;
+const FREE_RE = /\bfree\b|no charge|free entry|admission free/i;
+const MARKET_RE = /market|mercado|mercat|mercato|markt|feira|rastro|souk|bazaar|flea|marché/i;
+const textOf = (l) => `${l.name} ${l.content || ''} ${l.section || ''}`;
+const hideKey = (l) => `${discover.stopId}|${normName(l.name)}`;
+const isHidden = (l) => state.notForMe.includes(hideKey(l));
 
 function discoverStops() {
   return sortedStops().filter((s) => s.depart >= toISO(today()));
 }
 
+// Ranked, de-duplicated places for this stop (not counting ones you hid).
+function rankedPicks() {
+  return combinedListings().filter((l) => !isHidden(l)).map((l) => rankListing(l)).sort((a, b) => b.score - a.score);
+}
+
+// Sub-tabs for a tab: [key, label, items].
+function discSubtabs(tab, ranked, stop) {
+  const items = (fn) => ranked.filter(({ l }) => fn(l));
+  if (tab === 'any') {
+    const core = ranked.filter(({ l }) => l.type !== 'buy');
+    const saved = wishlistFor(stop.id).map((w) => ({ l: { ...w, origins: [] }, reasons: [], score: 0, saved: true }));
+    return [
+      ['top', 'Top 10', core.slice(0, 10)],
+      ['see', 'Sights', items((l) => l.type === 'see')],
+      ['food', 'Food & drink', items((l) => l.type === 'eat' || (l.type === 'drink' && !/club/i.test(textOf(l))))],
+      ['out', 'Outdoors', items((l) => OUTDOOR_RE.test(textOf(l)))],
+      ['night', 'Nightlife', items((l) => l.type === 'drink' || NIGHT_RE.test(textOf(l)))],
+      ['free', 'Free', items((l) => FREE_RE.test(textOf(l)) || /viewpoint|park|garden/i.test(l.content || ''))],
+      ['saved', 'Saved', saved],
+    ];
+  }
+  if (tab === 'dont') {
+    const ev = discover.events.map((e) => ({ l: e, reasons: [], score: 0, event: true }));
+    const markets = items((l) => MARKET_RE.test(l.name) || (l.type === 'buy' && MARKET_RE.test(l.content || ''))).slice(0, 12);
+    return [
+      ['all', 'All', [...ev, ...markets.slice(0, 4)]],
+      ['fest', 'Festivals', ev.filter((x) => x.l.kind === 'Festival')],
+      ['hol', 'Holidays', ev.filter((x) => x.l.kind === 'Holiday')],
+      ['market', 'Markets', markets],
+    ];
+  }
+  if (tab === 'trips') {
+    return [['all', 'All', (discover.goNext || []).map((g) => ({ l: { ...g, type: 'trip', wikiTitle: g.page, content: g.text ? g.text[0].toUpperCase() + g.text.slice(1) : '' }, reasons: [], score: 0, trip: true }))]];
+  }
+  // Nearby: within 2.5 km of the centre, closest first.
+  const near = ranked.filter(({ l }) => l.lat && l.lng && l.type !== 'buy')
+    .map((x) => ({ ...x, km: haversine(stop, { lat: x.l.lat, lng: x.l.lng }) }))
+    .filter((x) => x.km <= 2.5).sort((a, b) => a.km - b.km);
+  return [
+    ['all', 'All', near],
+    ['see', 'See & do', near.filter(({ l }) => l.type === 'see' || l.type === 'do')],
+    ['food', 'Food & drink', near.filter(({ l }) => l.type === 'eat' || l.type === 'drink')],
+  ];
+}
+
+const TILE_ICON = { see: 'pin', do: 'ticket', eat: 'stay', drink: 'users', buy: 'ticket', trip: 'train', Festival: 'users', Holiday: 'alert' };
+const typeLabel = (x) => x.event ? x.l.kind : x.trip ? 'Day trip' : (x.l.content || '').split(' · ')[0] && x.l.origins?.[0] === 'OpenStreetMap'
+  ? (x.l.content || '').split(' · ')[0] : ({ see: 'Sight', do: 'Activity', eat: 'Food', drink: 'Drinks', buy: 'Shopping' }[x.l.type] || 'Place');
+
+function cardFacts(x) {
+  const l = x.l;
+  if (x.event) return [l.when];
+  if (x.trip) return [];
+  const facts = [];
+  if (x.km != null) facts.push(x.km < 1 ? `${Math.round(x.km * 1000 / 50) * 50} m` : `${x.km.toFixed(1)} km`);
+  if (l.hours) facts.push(l.hours.length > 28 ? `${l.hours.slice(0, 26)}…` : l.hours);
+  if (l.price) facts.push(l.price.length > 24 ? `${l.price.slice(0, 22)}…` : l.price);
+  if ((l.origins || []).length > 1) facts.push(`${l.origins.length} sources`);
+  if (x.reasons?.length && facts.length < 2) facts.push(x.reasons[0].replace(/^Recommended by \d+ sources$/, 'Well reviewed'));
+  return facts.slice(0, 2);
+}
+const oneLine = (t = '') => {
+  const clean = t.split(' · ').filter((p) => !/^[A-Z][a-z]+( [a-z]+)?$/.test(p) || t.indexOf(' · ') < 0).join(' · ') || t;
+  const first = clean.split(/(?<=[.!?])\s/)[0];
+  return first.length > 110 ? `${first.slice(0, 107)}…` : first;
+};
+
 function renderDiscover() {
   const stops = discoverStops().length ? discoverStops() : sortedStops();
   const select = $('#discover-stop');
   if (!stops.some((s) => s.id === discover.stopId)) discover.stopId = stops[0]?.id ?? null;
+  const t = toISO(today());
   select.innerHTML = stops.map((s) =>
-    `<option value="${s.id}">${sortedStops().indexOf(s) + 1}. ${escapeHTML(s.name)} · ${fmtDate(s.arrive)} – ${fmtDate(s.depart)}</option>`
-  ).join('');
+    `<option value="${s.id}">${escapeHTML(s.name)} · ${s.arrive <= t && t < s.depart ? 'Now' : fmtDate(s.arrive)}</option>`).join('');
   select.value = discover.stopId ?? '';
   const stop = state.stops.find((s) => s.id === discover.stopId);
+  const status = $('#discover-status');
+  const list = $('#discover-list');
   if (!stop) {
-    $('#discover-status').hidden = false;
-    $('#discover-status').textContent = 'Add some stops to your trip to get recommendations.';
-    $('#discover-list').innerHTML = '';
+    status.hidden = false;
+    status.textContent = 'Add some stops to your trip to get recommendations.';
+    list.innerHTML = '';
     return;
   }
   if (document.activeElement !== $('#discover-place')) $('#discover-place').value = discover.place || guidePlaceFor(stop);
-  renderWhileThere(stop);
-  renderGoNext();
-  $('#discover-ask').href = askClaudeUrl(stop);
-  $('#discover-profile-hint').hidden = profileAnswered() > 0;
+  loadEvents(stop);
 
-  // Wishlist for this stop
-  const wish = wishlistFor(stop.id);
-  $('#wishlist-card').hidden = !wish.length;
-  $('#wishlist-title').textContent = `★ Your wishlist for ${stop.name} · ${wish.filter((w) => w.done).length}/${wish.length} done`;
-  const wl = $('#wishlist-list');
-  wl.innerHTML = '';
-  wish.forEach((w) => {
-    const li = document.createElement('li');
-    li.className = `task${w.done ? ' done' : ''}`;
-    li.innerHTML = `
-      <input type="checkbox" ${w.done ? 'checked' : ''} aria-label="Done" />
-      <div class="task-body">
-        <div class="task-text">${escapeHTML(w.name)}</div>
-        <div class="task-meta">${TYPE_LABEL[w.type] ?? ''} · <a href="${mapsLink(w, w.place || stop.name)}" target="_blank" rel="noopener noreferrer">Map</a></div>
-      </div>
-      <button type="button" class="task-x" title="Remove">×</button>`;
-    li.querySelector('input').addEventListener('change', (e) => {
-      w.done = e.target.checked;
-      save();
-      render();
-    });
-    li.querySelector('.task-x').addEventListener('click', () => {
-      state.wishlist = state.wishlist.filter((x) => x.id !== w.id);
-      save();
-      render();
-    });
-    wl.appendChild(li);
-  });
+  const ranked = discover.loading ? [] : rankedPicks();
+  // Tabs, then sub-tabs with counts (empty ones hide, except the first and Saved).
+  $('#disc-tabs').innerHTML = DISC_TABS.map(([k, label]) =>
+    `<button type="button" role="tab" class="${discover.tab === k ? 'active' : ''}" aria-selected="${discover.tab === k}" data-tab="${k}">${label}</button>`).join('');
+  const subs = discSubtabs(discover.tab, ranked, stop).filter(([k, , items], i) => i === 0 || items.length || k === 'saved');
+  if (!subs.some(([k]) => k === discover.sub)) discover.sub = subs[0][0];
+  $('#disc-subtabs').hidden = subs.length < 2;
+  $('#disc-subtabs').innerHTML = subs.map(([k, label, items]) =>
+    `<button type="button" class="chip${discover.sub === k ? ' active' : ''}" data-sub="${k}">${label} <span class="n">${items.length}</span></button>`).join('');
 
-  // Recommendations
-  const status = $('#discover-status');
-  const list = $('#discover-list');
   list.innerHTML = '';
   $('#discover-more').hidden = true;
   if (discover.loading) {
     status.hidden = false;
-    status.textContent = `Finding things to do in ${discover.place}…`;
+    status.textContent = `Finding the good stuff in ${discover.place}…`;
     return;
   }
-  const all = combinedListings();
-  if (discover.error && !all.length) {
-    status.hidden = false;
-    status.textContent = discover.error;
-    return;
-  }
-  const ranked = all
-    .filter((l) => discover.cat === 'all' || l.type === discover.cat)
-    .map((l) => rankListing(l))
-    .sort((a, b) => b.score - a.score);
-  status.hidden = ranked.length > 0 && !discover.error;
-  if (!ranked.length) status.textContent = 'Nothing listed in this category. Try another one.';
-  else if (discover.error) status.textContent = `${discover.error} Showing places from OpenStreetMap and Wikipedia instead.`;
+  const items = subs.find(([k]) => k === discover.sub)[2];
+  status.hidden = items.length > 0;
+  status.textContent = discover.tab === 'dont' ? `Nothing dated found for ${stop.name} during your stay yet. Try Ask Claude for concerts and events.`
+    : discover.tab === 'trips' ? `No day trips listed for ${discover.place}. Ask Claude for ideas.`
+    : discover.sub === 'saved' ? 'Tap the bookmark on anything to save it here.'
+    : discover.error || 'Nothing here yet. Try another tab.';
+  if (discover.error && items.length && discover.tab === 'any') { status.hidden = false; status.textContent = `${discover.error} Showing places from OpenStreetMap and Wikipedia instead.`; }
 
-  ranked.slice(0, discover.shown).forEach(({ l, reasons }) => {
-    const saved = isSaved(stop.id, l.name);
-    const meta = [l.section && !LISTING_TYPES.includes(l.section.toLowerCase()) && l.section, l.price, l.hours]
-      .filter(Boolean).map(escapeHTML).join(' · ');
-    const li = document.createElement('li');
-    li.className = 'rec';
-    li.innerHTML = `
-      <div class="rec-main">
-        <div class="rec-top"><span class="rec-type">${TYPE_LABEL[l.type]}</span>
-          ${reasons.length ? `<span class="match">✓ ${escapeHTML(reasons.slice(0, 2).join(' · '))}</span>` : ''}
-          <span class="rec-src" title="Where this suggestion comes from">${escapeHTML((l.origins || ['Wikivoyage']).join(' · '))}</span></div>
-        <div class="rec-title">${escapeHTML(l.name)}</div>
-        ${l.content ? `<p class="rec-text">${escapeHTML(l.content)}</p>` : ''}
-        ${meta ? `<div class="rec-meta">${meta}</div>` : ''}
-      </div>
-      <div class="rec-actions">
-        <button type="button" class="star${saved ? ' on' : ''}">${saved ? '★ Saved' : '☆ Save'}</button>
-        <a class="button ghost small" href="${mapsLink(l, discover.place)}" target="_blank" rel="noopener noreferrer">Map</a>
-        ${l.url ? `<a class="button ghost small" href="${escapeHTML(l.url)}" target="_blank" rel="noopener noreferrer">Website</a>` : ''}
-      </div>`;
-    li.querySelector('.star').addEventListener('click', () => toggleSaved(l));
-    list.appendChild(li);
-  });
-  $('#discover-more').hidden = ranked.length <= discover.shown;
+  // Must see: the top three that more than one source (or the travel guide) backs.
+  const top = new Set(discover.tab === 'any' ? ranked.filter(({ l }) => (l.origins || []).length > 1 || (l.origins || []).includes('Wikivoyage')).slice(0, 3).map(({ l }) => l.name) : []);
+  items.slice(0, discover.shown).forEach((x, i) => list.appendChild(discCard(x, stop, top.has(x.l.name) || (x.l.origins || []).length > 2, discover.sub === 'top' ? i + 1 : 0)));
+  $('#disc-blurb').textContent = discBlurb(stop, items.length);
+  $('#discover-more').hidden = items.length <= discover.shown;
   $('#discover-source').href = `https://en.wikivoyage.org/wiki/${encodeURIComponent((discover.title || discover.place).replace(/ /g, '_'))}`;
+  loadCardPhotos();
+}
+
+function discBlurb(stop, n) {
+  const city = discover.place || stop.name;
+  if (discover.tab === 'dont') return `Only happening while you're in ${city}, soonest first. Concerts and games will show here once ticket listings are connected.`;
+  if (discover.tab === 'trips') return `Places worth a day out from ${city}. Tap one to see its guide.`;
+  if (discover.tab === 'near') return `Within a short walk of central ${city}, closest first.`;
+  if (discover.sub === 'top') return `If you only do ten things in ${city}. Mixed types, ranked for you.`;
+  if (discover.sub === 'saved') return `Your saved places in ${city}.`;
+  return `The ${n} best, ranked for you.`;
+}
+
+// Sights and activities usually have a Wikipedia article (with a photo) under the same name.
+const hasWikiPhoto = (x) => !x.event && (x.l.wikiTitle || x.l.origins?.includes('Wikipedia') || ['see', 'do'].includes(x.l.type));
+
+function discCard(x, stop, mustSee, rank = 0) {
+  const l = x.l;
+  const li = document.createElement('li');
+  li.className = `disc-card${mustSee ? ' must' : ''}`;
+  const saved = !x.event && !x.trip && isSaved(stop.id, l.name);
+  const facts = cardFacts(x);
+  const kindIcon = TILE_ICON[x.event ? l.kind : l.type] || 'pin';
+  li.innerHTML = `
+    <div class="disc-photo photo t-${escapeHTML(x.event ? l.kind : l.type || 'see')}"${hasWikiPhoto(x) ? ` data-wiki="${escapeHTML(l.wikiTitle || l.name)}"` : ''}><img alt="" /><span class="tile-icon">${icon(kindIcon)}</span>${rank ? `<span class="rank">#${rank}</span>` : ''}${x.event ? `<span class="date-badge">${escapeHTML(parseDate(l.sort).toLocaleDateString(undefined, { month: 'short' }))}<b>${parseDate(l.sort).getDate()}</b></span>` : ''}</div>
+    <div class="disc-body">
+      <p class="disc-type">${mustSee ? '<span class="must-tag">Must see</span>' : ''}${escapeHTML(typeLabel(x))}</p>
+      <h3 class="disc-name">${escapeHTML(l.name)}</h3>
+      ${l.content || l.note ? `<p class="disc-line">${escapeHTML(oneLine(l.note || l.content))}</p>` : ''}
+      ${facts.length ? `<p class="disc-facts">${facts.map(escapeHTML).join('<span>·</span>')}</p>` : ''}
+    </div>
+    ${x.event || x.trip ? '' : `<button type="button" class="bookmark${saved ? ' on' : ''}" aria-label="${saved ? 'Saved' : 'Save'}" aria-pressed="${saved}">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4h11v16l-5.5-4-5.5 4z"/></svg></button>`}`;
+  li.querySelector('.bookmark')?.addEventListener('click', (e) => { e.stopPropagation(); toggleSaved(l); });
+  li.addEventListener('click', () => {
+    if (x.trip) { discover.tab = 'any'; discover.sub = 'top'; $('#discover-place').value = l.page; loadDiscover(l.page); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    if (!x.event) openPlace(x, stop);
+  });
+  // Swipe left: Not for me.
+  if (!x.event && !x.trip && x.saved !== true) {
+    let x0 = null; let y0 = 0;
+    li.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+    li.addEventListener('touchend', (e) => {
+      if (x0 == null) return;
+      const dx = e.changedTouches[0].clientX - x0;
+      const dy = Math.abs(e.changedTouches[0].clientY - y0);
+      x0 = null;
+      if (dx < -70 && dy < 30) { li.classList.add('gone'); setTimeout(() => hidePick(l), 200); }
+    });
+  }
+  return li;
+}
+
+function hidePick(l) {
+  if (!isHidden(l)) state.notForMe.push(hideKey(l));
+  if (isSaved(discover.stopId, l.name)) state.wishlist = state.wishlist.filter((w) => !(w.stopId === discover.stopId && w.name === l.name));
+  save();
+  renderDiscover();
+  toast(`Hidden: ${l.name}`, 'Undo', () => {
+    state.notForMe = state.notForMe.filter((k) => k !== hideKey(l));
+    save();
+    renderDiscover();
+  });
+}
+
+// Photos for cards that have a Wikipedia article (one request for the batch).
+async function loadCardPhotos() {
+  const boxes = [...document.querySelectorAll('#discover-list .disc-photo[data-wiki]')];
+  if (!boxes.length) return;
+  const urls = await Atlas.wikiPhotos(boxes.map((b) => b.dataset.wiki));
+  boxes.forEach((b) => {
+    const url = urls[b.dataset.wiki];
+    if (!url) return;
+    const img = b.querySelector('img');
+    img.crossOrigin = 'anonymous';
+    img.referrerPolicy = 'no-referrer';
+    img.onload = () => b.classList.add('has-photo');
+    img.src = url;
+  });
+}
+
+// The full sheet for one place.
+const placeDialog = $('#place-dialog');
+let placeOpen = null;
+function openPlace(x, stop) {
+  const l = x.l;
+  placeOpen = l;
+  $('#place-type').textContent = [typeLabel(x), (l.origins || []).join(' · ')].filter(Boolean).join(' · ');
+  $('#place-name').textContent = l.name;
+  $('#place-text').textContent = l.content || '';
+  $('#place-facts').innerHTML = [
+    l.hours && ['Hours', l.hours], l.price && ['Price', l.price], l.address && ['Address', l.address],
+    x.km != null && ['From the centre', `${x.km.toFixed(1)} km`], x.reasons?.length && ['Why it’s here', x.reasons.join(', ')],
+  ].filter(Boolean).map(([k, v]) => `<div><span class="k">${k}</span><span>${escapeHTML(String(v))}</span></div>`).join('');
+  const saved = isSaved(stop.id, l.name);
+  $('#place-save').textContent = saved ? 'Saved' : 'Save';
+  $('#place-save').classList.toggle('on', saved);
+  $('#place-map').href = mapsLink(l, discover.place);
+  $('#place-web').hidden = !l.url;
+  if (l.url) $('#place-web').href = l.url;
+  $('#place-ask').href = askClaudeUrl(stop, `Tell me about ${l.name} in ${discover.place}: is it worth it, the best time to go, how long to spend, and anything to know before going.`);
+  const box = placeDialog.querySelector('.city-photo');
+  box.classList.remove('has-photo');
+  box.querySelector('.tile-icon').innerHTML = icon(TILE_ICON[l.type] || 'pin');
+  const img = box.querySelector('img');
+  img.removeAttribute('src');
+  if (hasWikiPhoto(x)) {
+    Atlas.wikiPhotos([l.wikiTitle || l.name], 960).then((u) => {
+      const url = u[l.wikiTitle || l.name];
+      if (!url || placeOpen !== l) return;
+      img.crossOrigin = 'anonymous';
+      img.onload = () => box.classList.add('has-photo');
+      img.src = url;
+    });
+  }
+  placeDialog.showModal();
+}
+$('#place-close').addEventListener('click', () => placeDialog.close());
+placeDialog.addEventListener('click', (e) => { if (e.target === placeDialog) placeDialog.close(); });
+$('#place-save').addEventListener('click', () => { if (placeOpen) toggleSaved(placeOpen); placeDialog.close(); });
+$('#place-hide').addEventListener('click', () => { const l = placeOpen; placeDialog.close(); if (l) hidePick(l); });
+$('#place-todo').addEventListener('click', () => {
+  const l = placeOpen;
+  if (!l) return;
+  state.todos.push({ id: uid(), text: `Go to ${l.name}`, due: '', stopId: discover.stopId, done: false });
+  save();
+  render();
+  placeDialog.close();
+  toast(`Added to To-Do: ${l.name}`);
+});
+
+// A small message at the bottom of the screen, with an optional action.
+function toast(text, action, fn) {
+  let el = $('#toast');
+  if (!el) { el = document.createElement('div'); el.id = 'toast'; el.className = 'toast'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+  el.innerHTML = `<span>${escapeHTML(text)}</span>${action ? `<button type="button" class="link">${escapeHTML(action)}</button>` : ''}`;
+  el.querySelector('button')?.addEventListener('click', () => { el.hidden = true; fn?.(); });
+  el.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { el.hidden = true; }, 4500);
+}
+
+// Dated things during the stay: festivals from the trip list, then public holidays.
+let eventsFor = '';
+async function loadEvents(stop) {
+  const key = `${stop.id}:${stop.arrive}:${stop.depart}`;
+  if (eventsFor === key) return;
+  eventsFor = key;
+  discover.events = [];
+  if (isIdea(stop)) return;
+  const cc = countryCodeOf(stop);
+  const inStop = (from, to) => from <= stop.depart && to >= stop.arrive;
+  const place = `${stop.name} ${stop.guidePlace || ''}`.toLowerCase();
+  const festivals = TRIP_EVENTS.filter((e) => e.cc === cc && inStop(e.from, e.to) && (!e.city || place.includes(e.city.toLowerCase())))
+    .map((e) => ({ when: e.from === e.to ? fmtDate(e.from) : `${fmtDate(e.from)} – ${fmtDate(e.to)}`, sort: e.from, name: e.name, note: e.note, kind: 'Festival', type: 'Festival' }));
+  discover.events = festivals;
+  if (cc) {
+    const years = [...new Set([stop.arrive.slice(0, 4), stop.depart.slice(0, 4)])];
+    const lists = await Promise.all(years.map((y) => loadHolidays(cc, y)));
+    if (eventsFor !== key) return;
+    const holidays = lists.flat().filter((h) => h.global && h.date >= stop.arrive && h.date <= stop.depart)
+      .filter((h) => !festivals.some((f) => f.name.toLowerCase().includes(h.name.toLowerCase())))
+      .map((h) => ({ when: fmtDate(h.date), sort: h.date, name: h.name, note: `Public holiday${h.local && h.local !== h.name ? ` (${h.local})` : ''}: banks, many shops and some sights close.`, kind: 'Holiday', type: 'Holiday' }));
+    discover.events = [...festivals, ...holidays].sort((a, b) => a.sort.localeCompare(b.sort));
+  }
+  if (!$('#view-discover').hidden) renderDiscover();
 }
 
 async function loadDiscover(place) {
   if (!place) return;
-  Object.assign(discover, { place, loading: true, error: '', listings: [], goNext: [], extra: [], shown: 20 });
+  Object.assign(discover, { place, loading: true, error: '', listings: [], goNext: [], extra: [], shown: 24 });
   renderDiscover();
   loadExtras(place); // OpenStreetMap and Wikipedia, alongside the guide
   try {
@@ -2536,6 +2740,14 @@ function openDiscover() {
   if (stop && (discover.place !== guidePlaceFor(stop) || discover.error)) loadDiscover(guidePlaceFor(stop));
   else renderDiscover();
 }
+// From a city popup: "Things to do".
+function openDiscoverFor(stopId) {
+  discover.stopId = stopId;
+  discover.tab = 'any';
+  discover.sub = 'top';
+  goTo('discover');
+  openDiscover();
+}
 
 $('#discover-stop').addEventListener('change', (e) => {
   discover.stopId = e.target.value;
@@ -2557,15 +2769,57 @@ $('#discover-go').addEventListener('click', searchDiscoverPlace);
 $('#discover-place').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); searchDiscoverPlace(); }
 });
-document.querySelectorAll('#discover-filters .chip').forEach((chip) => chip.addEventListener('click', () => {
-  document.querySelectorAll('#discover-filters .chip').forEach((c) => c.classList.toggle('active', c === chip));
-  discover.cat = chip.dataset.cat;
-  discover.shown = 20;
+$('#disc-tabs').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tab]');
+  if (!b) return;
+  discover.tab = b.dataset.tab;
+  discover.sub = '';
+  discover.shown = 24;
   renderDiscover();
-}));
+});
+$('#disc-subtabs').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-sub]');
+  if (!b) return;
+  discover.sub = b.dataset.sub;
+  discover.shown = 24;
+  renderDiscover();
+});
 $('#discover-more').addEventListener('click', () => {
-  discover.shown += 20;
+  discover.shown += 24;
   renderDiscover();
+});
+
+// Ask Claude, broadly: your own question, or a starter, for this stop.
+const askDialog = $('#ask-dialog');
+const ASK_STARTERS = [
+  ["What's on", (s) => `What events, concerts, markets or games are on in ${s.name} while I'm there? Give dates and how to get tickets.`],
+  ['Day trip', (s) => `What's the single best day trip from ${s.name} for me, and how do I do it cheaply?`],
+  ['Where locals eat', (s) => `Where do locals actually eat in ${s.name}? A few places at different prices, and what to order.`],
+  ['Hidden gems', (s) => `What are three hidden gems in ${s.name} that most visitors miss?`],
+  ['Plan a day', (s) => `Plan one great day in ${s.name} for me, morning to night, with rough costs.`],
+  ['Nights out', (s) => `Where should I go out at night in ${s.name}, given my style?`],
+];
+$('#btn-ask').addEventListener('click', () => {
+  const stop = state.stops.find((s) => s.id === discover.stopId);
+  if (!stop) return;
+  $('#ask-where').textContent = `${stop.name}, ${stop.country}${isIdea(stop) ? '' : ` · ${shortRange(stop.arrive, stop.depart)}`}`;
+  $('#ask-prompts').innerHTML = ASK_STARTERS.map(([label], i) => `<button type="button" class="chip" data-i="${i}">${label}</button>`).join('');
+  $('#ask-form').elements.q.value = '';
+  askDialog.showModal();
+});
+$('#ask-prompts').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-i]');
+  const stop = state.stops.find((s) => s.id === discover.stopId);
+  if (!b || !stop) return;
+  $('#ask-form').elements.q.value = ASK_STARTERS[+b.dataset.i][1](stop);
+});
+$('#ask-cancel').addEventListener('click', () => askDialog.close());
+$('#ask-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const stop = state.stops.find((s) => s.id === discover.stopId);
+  const q = e.target.elements.q.value.trim();
+  window.open(askClaudeUrl(stop, q || null), '_blank', 'noopener');
+  askDialog.close();
 });
 
 // ---------- Discover: more sources (OpenStreetMap, Wikipedia) ----------
@@ -2664,7 +2918,7 @@ async function loadOsm({ lat, lng }) {
 }
 
 // Wikipedia articles near the stop, minus streets, stations, schools and the like.
-const WP_SKIP = /\b(station|metro|railway|airport|school|college|university|hospital|street|road|avenue|square in|district|neighbou?rhood|quarter of|municipality|village|town|city|province|region|electoral|constituency|company|football club|hotel|embassy|office|building in|apartment)\b/i;
+const WP_SKIP = /\b(list of|stock exchange|police|military|academy|civil parish|parish|former|taifa|ministry|court|bank|newspaper|station|metro|railway|airport|school|college|university|hospital|street|road|avenue|square in|district|neighbou?rhood|quarter of|municipality|village|town|city|province|region|electoral|constituency|company|football club|hotel|embassy|office|building in|apartment)\b/i;
 async function loadWikipedia({ lat, lng }) {
   const key = `wp:${lat.toFixed(3)},${lng.toFixed(3)}`;
   const hit = cached(key, EXTRA_CACHE_DAYS);
@@ -2682,7 +2936,8 @@ async function loadWikipedia({ lat, lng }) {
       name: p.title.slice(0, 120), origin: 'Wikipedia', notable: true,
       wikidata: /^Q\d+$/.test(p.pageprops?.wikibase_item || '') ? p.pageprops.wikibase_item : '',
       section: '', alt: '', address: '', price: '', hours: '',
-      content: str(p.extract || p.description).slice(0, 300),
+      // Drop the pronunciation and translation asides from the first line.
+      content: str(p.extract || p.description).replace(/\s*\([^()]*(pronunciation|Portuguese|Spanish|Italian|French|German|Arabic|English|[\[\]ˈ])[^()]*\)/g, '').slice(0, 300),
       url: `https://en.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g, '_'))}`,
       lat: p.coordinates?.[0]?.lat ?? null, lng: p.coordinates?.[0]?.lon ?? null,
     }))
@@ -2763,23 +3018,6 @@ function parseGoNext(text = '') {
   }).filter(Boolean).slice(0, 10);
 }
 
-function renderGoNext() {
-  const items = discover.loading ? [] : discover.goNext ?? [];
-  $('#discover-trips').hidden = !items.length;
-  $('#discover-gonext').innerHTML = items.map((g) => `
-    <li class="trip-item">
-      <div><div class="task-text">${escapeHTML(g.name)}</div>${g.text ? `<div class="task-meta">${escapeHTML(g.text)}</div>` : ''}</div>
-      <button type="button" class="small ghost" data-guide="${escapeHTML(g.page)}">See guide</button>
-    </li>`).join('');
-}
-$('#discover-gonext').addEventListener('click', (e) => {
-  const page = e.target.closest('[data-guide]')?.dataset.guide;
-  if (!page) return;
-  $('#discover-place').value = page;
-  loadDiscover(page);
-  window.scrollTo({ top: 0, behavior: 'smooth' });
-});
-
 // Festivals and other dates worth planning around, for this trip's route and
 // beyond. Dates marked "expected" follow the moon and can shift by a day or two.
 const TRIP_EVENTS = [
@@ -2821,43 +3059,9 @@ async function loadHolidays(cc, year) {
   return list;
 }
 
-let whileThereFor = '';
-async function renderWhileThere(stop) {
-  const card = $('#discover-dates');
-  if (!stop || isIdea(stop)) { card.hidden = true; return; }
-  card.hidden = false;
-  $('#discover-dates-range').textContent = `${fmtDate(stop.arrive)} – ${fmtDate(stop.depart)}`;
-  const cc = countryCodeOf(stop);
-  const key = `${stop.id}:${stop.arrive}:${stop.depart}`;
-  whileThereFor = key;
-  const inStop = (from, to) => from <= stop.depart && to >= stop.arrive;
-  const place = `${stop.name} ${stop.guidePlace || ''}`.toLowerCase();
-  const festivals = TRIP_EVENTS.filter((e) => e.cc === cc && inStop(e.from, e.to) && (!e.city || place.includes(e.city.toLowerCase())))
-    .map((e) => ({ when: e.from === e.to ? fmtDate(e.from) : `${fmtDate(e.from)} – ${fmtDate(e.to)}`, sort: e.from, name: e.name, note: e.note, kind: 'Festival' }));
-  const draw = (holidays) => {
-    if (whileThereFor !== key) return; // another stop was picked meanwhile
-    const items = [...festivals, ...holidays].sort((a, b) => a.sort.localeCompare(b.sort));
-    $('#discover-events').innerHTML = items.length ? items.map((i) => `
-      <li class="event ${i.kind === 'Festival' ? 'fest' : 'hol'}">
-        <span class="event-when">${escapeHTML(i.when)}</span>
-        <div><div class="task-text">${escapeHTML(i.name)} <span class="event-kind">${i.kind}</span></div>
-        ${i.note ? `<div class="task-meta">${escapeHTML(i.note)}</div>` : ''}</div>
-      </li>`).join('')
-      : `<li class="empty">No festivals or public holidays we know of while you're in ${escapeHTML(stop.name)}. Try Ask Claude for local events.</li>`;
-  };
-  draw([]);
-  if (!cc) return;
-  const years = [...new Set([stop.arrive.slice(0, 4), stop.depart.slice(0, 4)])];
-  const lists = await Promise.all(years.map((y) => loadHolidays(cc, y)));
-  const holidays = lists.flat().filter((h) => h.global && h.date >= stop.arrive && h.date <= stop.depart)
-    .filter((h) => !festivals.some((f) => f.name.toLowerCase().includes(h.name.toLowerCase())))
-    .map((h) => ({ when: fmtDate(h.date), sort: h.date, name: h.name, note: `Public holiday${h.local && h.local !== h.name ? ` (${h.local})` : ''}: banks, many shops and some sights close.`, kind: 'Holiday' }));
-  draw(holidays);
-}
-
 // Opens Claude with this stop, the dates and the travel profile filled in.
 // Nothing is sent until you tap it, and notes or bookings are never included.
-function askClaudeUrl(stop) {
+function askClaudeUrl(stop, question = null) {
   if (!stop) return 'https://claude.ai/new';
   const nights = isIdea(stop) ? 0 : daysBetween(stop.arrive, stop.depart);
   const about = PROFILE_QUESTIONS.filter((q) => q.type !== 'textarea' || state.profile[q.key])
@@ -2868,6 +3072,15 @@ function askClaudeUrl(stop) {
     }).filter(Boolean);
   const where = stop.guidePlace && stop.guidePlace !== stop.name ? `${stop.guidePlace} (${stop.name}, ${stop.country})` : `${stop.name}, ${stop.country}`;
   const when = isIdea(stop) ? 'sometime on my trip (dates not set yet)' : `from ${fmtDate(stop.arrive)} to ${fmtDate(stop.depart)}, ${stop.arrive.slice(0, 4)} (${nights} night${nights === 1 ? '' : 's'})`;
+  if (question) {
+    const short = [
+      `I'm a student on a gap semester and I'll be in ${where} ${when}.`,
+      about.length ? `About me:\n${about.join('\n')}` : '',
+      question,
+      'Search the web for current information, prefer independent sources (locals, forums, official sites) over sponsored listings, and cite them.',
+    ].filter(Boolean).join('\n\n');
+    return `https://claude.ai/new?q=${encodeURIComponent(short)}`;
+  }
   const prompt = [
     `I'm a student on a gap semester and I'll be in ${where} ${when}.`,
     about.length ? `About me:\n${about.join('\n')}` : '',
