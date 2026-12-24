@@ -28,10 +28,10 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" />
   <!-- Fonts are served from this site (no Google Fonts request). -->
-  <link rel="stylesheet" href="fonts/fonts.css?v=36" />
-  <link rel="stylesheet" href="style.css?v=36" />
-  <link rel="stylesheet" href="atlas.css?v=36" />
-  <link rel="stylesheet" href="scrapbook.css?v=36" />
+  <link rel="stylesheet" href="fonts/fonts.css?v=37" />
+  <link rel="stylesheet" href="style.css?v=37" />
+  <link rel="stylesheet" href="atlas.css?v=37" />
+  <link rel="stylesheet" href="scrapbook.css?v=37" />
 </head>
 <body>
   <header class="topbar">
@@ -188,9 +188,11 @@
     <div class="page-head">
       <div>
         <h2>Budget</h2>
-        <p class="muted">An estimate built from your stops, nights and travel style, and what you actually spend.</p>
+        <p id="budget-sub" class="muted">An estimate built from your stops, nights and travel style, and what you actually spend.</p>
       </div>
     </div>
+
+    <div id="budget-d" class="budget-d"></div>
 
     <div class="budget-top">
       <section class="card budget-card"><div id="budget-hero" class="budget-hero"></div>
@@ -222,9 +224,11 @@
     </div>
 
     <section id="budget-sheet-card" class="card" hidden>
-      <div class="card-head"><h2>From your spreadsheet</h2><span id="budget-sheet-when" class="muted card-note"></span></div>
+      <details class="sheet-details">
+      <summary class="card-head"><h2>Full breakdown from your sheet</h2><span id="budget-sheet-when" class="muted card-note"></span></summary>
       <div id="budget-sheet-table" class="sheet-table"></div>
       <p class="muted small-print">Your spreadsheet is the source of truth: type numbers there and they show up here the next time the app checks (when you open it, or Check now).</p>
+      </details>
       <p id="budget-sheet-app" class="warn-note small-print" hidden></p>
     </section>
 
@@ -261,7 +265,7 @@
       <div id="budget-stops" class="bars"></div>
     </section>
 
-    <section class="card">
+    <section id="expense-log-card" class="card">
       <div class="card-head"><h2>Spending log</h2><span id="expense-total" class="muted card-note"></span></div>
       <ul id="expense-list" class="task-list"></ul>
     </section>
@@ -876,9 +880,9 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"
           integrity="sha384-TcHRA3zBbn+Lexh5n+Oil4guNPOS3rjNDpGRAN46u/s/mB2IZ50ceC6TYDU2yvgK" crossorigin="anonymous"></script>
   <script src="config.js"></script>
-  <script src="atlas.js?v=36"></script>
-  <script src="app.js?v=36"></script>
+  <script src="atlas.js?v=37"></script>
+  <script src="app.js?v=37"></script>
   <!-- Scrapbook: self-contained; remove this tag, scrapbook.css and its nav button to leave it out. -->
-  <script src="scrapbook.js?v=36"></script>
+  <script src="scrapbook.js?v=37"></script>
 </body>
 </html>
