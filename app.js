@@ -634,6 +634,7 @@ function renderList() {
   // ----- Legs -----
   const legsEl = $('#trip-legs');
   legsEl.innerHTML = '';
+  let stopNumber = 1;
   legs.forEach((l, i) => {
     const now = l.start <= t && t < l.end;
     const done = l.end <= t;
@@ -651,18 +652,25 @@ function renderList() {
       <button type="button" class="leg-toggle link">${open ? 'Hide cities' : `Show ${plural(l.stops.length, 'city').replace('citys', 'cities')}`}</button>`;
     sec.querySelector('.leg-toggle').addEventListener('click', () => { legOpen.set(l.name, !open); renderList(); });
     const ol = sec.querySelector('.city-list');
-    l.stops.forEach((x, j) => {
-      const prev = j ? l.stops[j - 1] : stops[stops.indexOf(x) - 1];
-      if (prev && j) ol.appendChild(hopRow(prev, x));
-      const st = stopStatus(x);
+    const rows = stopRows(l.stops);
+    rows.forEach((r, j) => {
+      const first = r.stops[0];
+      const prev = j ? rows[j - 1].stops.at(-1) : null;
+      if (prev) ol.appendChild(hopRow(prev, first));
+      const st = r.stops.some((x) => stopStatus(x) === 'current') ? 'current' : stopStatus(r.stops.at(-1)) === 'past' ? 'past' : stopStatus(first);
       const li = document.createElement('li');
-      li.className = `city-card ${st}`;
-      li.dataset.id = x.id;
-      li.innerHTML = `<span class="thumb photo"><img alt="" /></span>
-        <span class="city-body"><span class="city-title">${escapeHTML(x.name)}</span>
-        <span class="muted">${escapeHTML(x.country)} · ${shortRange(x.arrive, x.depart)} · ${nightsText(x)}</span></span>
-        ${st === 'current' ? '<span class="now-pill">Now</span>' : x.status === 'tentative' ? '<span class="soft-pill">Tentative</span>' : ''}`;
-      li.addEventListener('click', () => showStop(x.id));
+      li.className = `city-card ${st}${r.group ? ' country-row' : ''}`;
+      li.dataset.id = first.id;
+      const from = first.arrive, to = r.stops.at(-1).depart;
+      const nights = r.group ? plural(daysBetween(from, to), 'night') : nightsText(first);
+      const sub = r.group
+        ? `${shortRange(from, to)} · ${nights}<br>Ideas: ${r.stops.map((x) => escapeHTML(x.name)).join(', ')}`
+        : `${escapeHTML(first.country)} · ${shortRange(from, to)} · ${nights}`;
+      li.innerHTML = `<span class="stop-num">${stopNumber++}</span><span class="thumb photo"><img alt="" /></span>
+        <span class="city-body"><span class="city-title">${escapeHTML(r.group ? first.country : first.name)}</span>
+        <span class="muted">${sub}</span></span>
+        ${st === 'current' ? '<span class="now-pill">Now</span>' : r.group ? '<span class="soft-pill">Not final</span>' : first.status === 'tentative' ? '<span class="soft-pill">Tentative</span>' : ''}`;
+      li.addEventListener('click', () => showStop(first.id));
       ol.appendChild(li);
     });
     // The hop into the next leg.
@@ -698,6 +706,21 @@ function renderList() {
   $('#tab-days').classList.toggle('active', tripTab === 'days');
   $('#tab-legs').setAttribute('aria-selected', String(tripTab === 'legs'));
   $('#tab-days').setAttribute('aria-selected', String(tripTab === 'days'));
+}
+
+// Rows for the stop list. Until a stretch is booked, back-to-back stops in the
+// same country show as one country row (the cities are still ideas).
+function stopRows(stops) {
+  const firm = (x) => x.status === 'booked' || bookingsForStop(x).length > 0;
+  const rows = [];
+  stops.forEach((x) => {
+    const last = rows.at(-1);
+    if (last && !firm(x) && !last.stops.some(firm) && last.stops[0].country.trim().toLowerCase() === x.country.trim().toLowerCase()) {
+      last.stops.push(x);
+      last.group = true;
+    } else rows.push({ stops: [x], group: false });
+  });
+  return rows;
 }
 
 // The travel between two cities: how, how far, and whether it's booked.
