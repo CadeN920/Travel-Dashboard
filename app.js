@@ -1776,6 +1776,7 @@ function renderBudgetTop(pred, budget, spent, sheet) {
       const w = lc(p.where);
       let hit = stops.filter((st) => lc(st.name) === w || lc(st.country) === w);
       if (!hit.length && /^leg\s*\d/i.test(p.leg) && !/flight|transport|buffer|before|insurance|gear/i.test(w)) hit = stops.filter((st) => lc(st.leg).startsWith(lc(p.leg)));
+      if (!hit.length && /before/.test(w)) { plan[0] += p.budgeted; return; } // paid before you leave
       spread(p.budgeted, hit);
     });
     const placed = plan.reduce((a, v) => a + v, 0);
