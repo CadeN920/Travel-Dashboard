@@ -9,7 +9,7 @@
 //   goes straight to the network. Your trip data is never stored here; it
 //   lives in the browser's own storage (encrypted if you turned that on).
 
-const SHELL_CACHE = 'wanderlog-shell-v11';
+const SHELL_CACHE = 'wanderlog-shell-v12';
 const LIB_CACHE = 'wanderlog-libs-v1';
 const TILE_CACHE = 'wanderlog-tiles-v1';
 const PHOTO_CACHE = 'openatlas-photos-v1';
@@ -22,7 +22,7 @@ const FONTS = ['inter-latin-400-normal', 'inter-latin-500-normal', 'inter-latin-
   .map((f) => `fonts/${f}.woff2`);
 const SHELL = ['./', 'index.html', 'style.css', 'atlas.css', 'scrapbook.css', 'app.js', 'atlas.js', 'scrapbook.js', 'config.js', 'manifest.webmanifest',
   'fonts/fonts.css', 'data/countries-110m.json', ...FONTS,
-  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
+  'icons/icon-192.png?v=2', 'icons/icon-512.png?v=2', 'icons/apple-touch-icon.png?v=2'];
 const LIBS = [
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
