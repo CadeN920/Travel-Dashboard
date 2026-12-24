@@ -20,7 +20,7 @@ const FONTS = ['inter-latin-400-normal', 'inter-latin-500-normal', 'inter-latin-
   'inter-latin-ext-400-normal', 'inter-latin-ext-600-normal', 'fraunces-latin-400-normal', 'fraunces-latin-400-italic',
   'fraunces-latin-600-normal', 'fraunces-latin-ext-400-normal', 'fraunces-latin-ext-400-italic', 'fraunces-latin-ext-600-normal']
   .map((f) => `fonts/${f}.woff2`);
-const SHELL = ['./', 'index.html', 'style.css', 'atlas.css', 'app.js', 'atlas.js', 'config.js', 'manifest.webmanifest',
+const SHELL = ['./', 'index.html', 'style.css', 'atlas.css', 'scrapbook.css', 'app.js', 'atlas.js', 'scrapbook.js', 'config.js', 'manifest.webmanifest',
   'fonts/fonts.css', 'data/countries-110m.json', ...FONTS,
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 const LIBS = [

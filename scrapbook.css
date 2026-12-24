@@ -1,0 +1,56 @@
+/* Open Atlas Scrapbook (goes with scrapbook.js; safe to leave out with it). */
+
+#view-scrapbook .page-head h2 { font-family: var(--serif); font-weight: 400; font-size: 2.6rem; margin: 0; line-height: 1; }
+#view-scrapbook .page-head { align-items: flex-start; }
+#scrap-filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 18px; }
+.scrap-city { margin-bottom: 30px; }
+.scrap-city-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
+.scrap-city-head h3 { font-size: 1.7rem; font-weight: 400; margin: 0; }
+.scrap-city-head .muted { font-size: .88rem; }
+
+/* Masonry: columns keep each tile's own height. */
+.scrap-grid { columns: 4 220px; column-gap: 12px; }
+.scrap-tile, .scrap-cap { break-inside: avoid; }
+.scrap-tile {
+  position: relative; display: block; width: 100%; margin: 0 0 12px; padding: 0; border-radius: 16px; overflow: hidden;
+  border: 1px solid var(--line); background: var(--panel); text-align: left; min-height: 0; cursor: pointer;
+}
+.scrap-tile:hover { background: var(--panel); border-color: #2f4239; }
+.photo-tile { background: linear-gradient(150deg, #23463a, #142019 70%); }
+.photo-tile img { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .35s; }
+.photo-tile.ready img { opacity: 1; }
+.scrap-cap { margin: -6px 4px 14px; font-size: .86rem; font-weight: 600; color: var(--ink); }
+.thought-tile { padding: 18px; background: #16251f; border-color: #24453a; }
+.thought-tile q { display: block; font: italic 400 1.18rem/1.4 var(--serif); color: var(--ink); quotes: "\201C" "\201D"; }
+.scrap-date { display: block; margin-top: 10px; font: 700 .7rem var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--accent); }
+.place-tile { padding: 16px 18px; display: flex; flex-direction: column; gap: 4px; }
+.place-name { font: 400 1.3rem var(--serif); }
+.place-tile .muted { font-size: .86rem; }
+.scrap-fav { position: absolute; top: 10px; right: 10px; width: 30px; height: 30px; border-radius: 50%; background: rgba(8,12,10,.7); display: grid; place-items: center; }
+.scrap-fav svg { width: 16px; height: 16px; fill: var(--accent); }
+.thought-tile .scrap-fav, .place-tile .scrap-fav { background: none; }
+
+.scrap-menu { display: flex; flex-direction: column; }
+.scrap-menu > button { display: flex; align-items: center; gap: 14px; text-align: left; background: transparent; border: none; border-bottom: 1px solid var(--line); border-radius: 0; padding: 14px 2px; min-height: 72px; }
+.scrap-menu > button:hover { background: transparent; }
+.scrap-menu .mi { width: 46px; height: 46px; border-radius: 12px; border: 1.5px solid var(--accent); color: var(--accent); display: grid; place-items: center; flex: none; }
+.scrap-menu b { display: block; font: 400 1.25rem var(--serif); }
+.scrap-menu small { color: var(--muted); font-size: .86rem; }
+.scrap-stop-pick select { min-height: 42px; }
+.scrap-view-img { display: block; width: 100%; max-height: 62vh; object-fit: contain; background: #000; }
+.scrap-view-img[hidden] { display: none; }
+.scrap-view-text { margin: 0; padding: 22px 22px 0; }
+.scrap-view-text.thought { font: italic 400 1.35rem/1.4 var(--serif); }
+.scrap-view-text.place { font: 400 1.6rem var(--serif); }
+.scrap-view-text[hidden] { display: none; }
+.danger { color: var(--danger); margin-right: auto; }
+#view-scrapbook .empty { max-width: 520px; }
+
+@media (max-width: 860px) {
+  .scrap-grid { columns: 2; column-gap: 10px; }
+  .scrap-tile { margin-bottom: 10px; }
+  #view-scrapbook .page-head h2 { font-size: 2.3rem; }
+}
+.scrap-tile, .scrap-tile * { white-space: normal; text-overflow: clip; } .scrap-tile { overflow: hidden; } .place-name { overflow-wrap: anywhere; }
+#scrap-wall { padding-bottom: 90px; }
+.scrap-menu > button > span:last-child { min-width: 0; white-space: normal; } .scrap-menu small { display: block; }

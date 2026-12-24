@@ -10,7 +10,7 @@
     script-src 'self' https://unpkg.com https://cdn.jsdelivr.net;
     style-src 'self' 'unsafe-inline' https://unpkg.com;
     font-src 'self';
-    img-src 'self' data: https:;
+    img-src 'self' data: blob: https:;
     connect-src 'self' https://*.supabase.co https://nominatim.openstreetmap.org https://en.wikivoyage.org https://en.wikipedia.org https://www.wikidata.org https://query.wikidata.org https://commons.wikimedia.org https://overpass-api.de https://api.open-meteo.com https://date.nager.at https://open.er-api.com https://script.google.com https://script.googleusercontent.com;
     object-src 'none'; base-uri 'self'; form-action 'self'" />
   <!-- Never tell other sites which page you came from (keeps the family link's secret private). -->
@@ -31,6 +31,7 @@
   <link rel="stylesheet" href="fonts/fonts.css?v=27" />
   <link rel="stylesheet" href="style.css?v=27" />
   <link rel="stylesheet" href="atlas.css?v=27" />
+  <link rel="stylesheet" href="scrapbook.css?v=27" />
 </head>
 <body>
   <header class="topbar">
@@ -390,12 +391,47 @@
         <h2>Scrapbook</h2>
         <p id="scrap-sub" class="muted">Photos, thoughts and favorite places from the trip.</p>
       </div>
-      <button id="btn-scrap-add" class="primary owner-only">+ Add</button>
+      <button id="btn-scrap-add" class="primary fab owner-only" type="button">+ Add</button>
     </div>
     <div id="scrap-filters" class="chips-row" hidden></div>
     <div id="scrap-wall" class="scrap-wall"></div>
     <p id="scrap-empty" class="empty">Nothing here yet. Add a photo, a thought or a favorite place, and it lands under the city you're in.</p>
   </section>
+
+  <dialog id="scrap-add" class="sheet">
+    <div class="todo-form">
+      <h2 id="scrap-add-title" class="serif">Add</h2>
+      <label class="scrap-stop-pick">City <select id="scrap-add-stop"></select></label>
+      <div id="scrap-add-menu" class="scrap-menu">
+        <button type="button" id="scrap-pick-photo"><span class="mi"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2.5"/><circle cx="12" cy="12.5" r="3.2"/><path d="M8.5 6l1.5-2h4l1.5 2"/></svg></span><span><b>Photo</b><small>From your phone. Location is removed, and it's encrypted</small></span></button>
+        <button type="button" id="scrap-pick-thought"><span class="mi"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v10H10l-5 4z"/></svg></span><span><b>Thought</b><small>A note, a quote, how the day felt</small></span></button>
+        <button type="button" id="scrap-pick-place"><span class="mi"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6-5.6-6-11a6 6 0 0 1 12 0c0 5.4-6 11-6 11z"/><circle cx="12" cy="10" r="2.3"/></svg></span><span><b>Place</b><small>A favorite café, view or spot</small></span></button>
+        <div class="dialog-actions"><button type="button" id="scrap-add-close" class="ghost">Cancel</button></div>
+      </div>
+      <form id="scrap-note-form" hidden>
+        <label><textarea name="text" rows="3" required></textarea></label>
+        <label id="scrap-extra-label">Why you liked it <span class="muted">(optional)</span><input name="extra" autocomplete="off" /></label>
+        <div class="dialog-actions"><button type="button" id="scrap-note-back" class="ghost">Back</button><button type="submit" class="primary">Add</button></div>
+      </form>
+      <input id="scrap-file" type="file" accept="image/*" multiple hidden />
+    </div>
+  </dialog>
+
+  <dialog id="scrap-view" class="sheet">
+    <img class="scrap-view-img" alt="" />
+    <p id="scrap-view-text" class="scrap-view-text"></p>
+    <div class="todo-form">
+      <p id="scrap-view-when" class="muted"></p>
+      <label id="scrap-caption-label">Caption <input id="scrap-caption" autocomplete="off" /></label>
+      <label>City <select id="scrap-view-stop"></select></label>
+      <div class="dialog-actions">
+        <button type="button" id="scrap-delete" class="ghost danger">Delete</button>
+        <button type="button" id="scrap-fav-btn">Favorite</button>
+        <button type="button" id="scrap-save" class="primary">Save</button>
+        <button type="button" id="scrap-view-close" class="ghost">Close</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- To-Do: real logistics, city by city along the route. -->
   <section id="view-todos" class="view page todo-page" hidden>
@@ -840,5 +876,7 @@
   <script src="config.js"></script>
   <script src="atlas.js?v=27"></script>
   <script src="app.js?v=27"></script>
+  <!-- Scrapbook: self-contained; remove this tag, scrapbook.css and its nav button to leave it out. -->
+  <script src="scrapbook.js?v=27"></script>
 </body>
 </html>
