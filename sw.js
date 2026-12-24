@@ -8,7 +8,7 @@
 //   goes straight to the network. Your trip data is never stored here; it
 //   lives in the browser's own storage (encrypted if you turned that on).
 
-const SHELL_CACHE = 'wanderlog-shell-v2';
+const SHELL_CACHE = 'wanderlog-shell-v3';
 const LIB_CACHE = 'wanderlog-libs-v1';
 const TILE_CACHE = 'wanderlog-tiles-v1';
 const MAX_TILES = 600;
