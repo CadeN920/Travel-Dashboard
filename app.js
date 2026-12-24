@@ -1753,7 +1753,7 @@ function renderBudgetTop(pred, budget, spent, sheet) {
   const after = t > end;
   const ti = Math.min(total, Math.max(0, daysBetween(start, t)));
   const sheetUrl = state.planSync?.sheet ? `https://docs.google.com/spreadsheets/d/${state.planSync.sheet}/edit` : '';
-  $('#budget-sub').textContent = ov ? `${before ? `Starts in ${plural(daysBetween(t, start), 'day')}` : after ? 'Trip finished' : `Day ${ti + 1} of ${total}`} · from your Google Sheet` : 'An estimate from your stops and travel style, plus what you log.';
+  $('#budget-sub').textContent = ov ? `${before ? `Starts in ${plural(daysBetween(t, start), 'day')} · ${(total / 30.44).toFixed(1)} months` : after ? 'Trip finished' : `Day ${ti + 1} of ${total}`} · from your Google Sheet` : 'An estimate from your stops and travel style, plus what you log.';
   // The old hero and budget box: only needed without a sheet (to set a budget).
   $('#budget-hero').hidden = true;
   $('.budget-top .budget-card').hidden = !!ov;
@@ -1807,7 +1807,7 @@ function renderBudgetTop(pred, budget, spent, sheet) {
   const left = budget - spent;
   const daysLeft = Math.max(1, daysBetween(before ? start : t, end));
   const head = before
-    ? `<p class="bd-label">${spent ? 'Paid before the trip' : 'Budget'}</p><p class="bd-big">${usd(spent || budget)} <span class="bd-note">${spent ? `of ${usd(budget)} · ${pctOf(spent, budget)} of your budget` : 'nothing paid yet'}</span></p>`
+    ? `<p class="bd-label">${spent ? 'Paid so far' : 'Budget'}</p><p class="bd-big">${usd(spent || budget)} <span class="bd-note">${spent ? `of ${usd(budget)} · ${pctOf(spent, budget)}` : 'nothing paid yet'}</span></p>`
     : `<p class="bd-label">Spent so far</p><p class="bd-big">${usd(spent)} <span class="bd-note">of ${usd(budget)} · ${pctOf(spent, budget)}</span></p>
        <p class="bd-pace ${diff > 0 ? 'warn' : 'good'}">${usd(Math.abs(diff))} ${diff > 0 ? 'over' : 'under'} the plan so far</p>`;
 
@@ -1846,12 +1846,17 @@ function renderBudgetTop(pred, budget, spent, sheet) {
       if (here && r.stop.id === here.id) row.now = true;
     });
   }
-  let i0 = rows.findIndex((r) => r.now);
-  if (i0 < 0) i0 = after ? rows.length - 1 : 0;
-  const from = Math.max(0, Math.min(i0 - (i0 > 0 ? 1 : 0), rows.length - 4));
-  const shown = budgetShowAll ? rows : rows.slice(from, from + 4);
+  const places = rows.filter((r) => !/^transport/i.test(r.name));
+  let i0 = places.findIndex((r) => r.now);
+  if (i0 < 0) i0 = after ? places.length - 1 : 0;
+  const from = Math.max(0, Math.min(i0 - (i0 > 0 ? 1 : 0), places.length - 4));
+  // Transport (between places) is one whole-trip row; keep it visible under the four.
+  const isTransport = (r) => /^transport/i.test(r.name);
+  const transport = rows.find(isTransport);
+  const shown = budgetShowAll ? [...(transport ? [transport] : []), ...rows.filter((r) => !isTransport(r))]
+    : [...rows.filter((r) => !isTransport(r)).slice(from, from + 4), ...(transport ? [transport] : [])];
   const mx = Math.max(1, ...rows.map((r) => Math.max(r.planned, r.spent)));
-  const bar = (r) => `<div class="bd-bar${r.spent ? '' : ' later'}"><div class="bd-bar-top"><span>${escapeHTML(r.name)}${r.now ? ' <b class="good">· NOW</b>' : ''}</span>
+  const bar = (r) => `<div class="bd-bar${r.spent ? '' : ' later'}${/^transport/i.test(r.name) ? ' bd-transport' : ''}"><div class="bd-bar-top"><span>${escapeHTML(r.name)}${r.now ? ' <b class="good">· NOW</b>' : ''}</span>
     <span class="muted">${r.spent ? `${usd(r.spent)} of ${usd(r.planned)} · <b class="${r.spent > r.planned ? 'warn' : ''}">${pctOf(r.spent, r.planned)}</b>` : `${usd(r.planned)} planned`}</span></div>
     <div class="bd-track"><i class="plan" style="width:${(r.planned / mx) * 100}%"></i>${r.spent ? `<i class="fill${r.spent > r.planned ? ' over' : ''}" style="width:${(r.spent / mx) * 100}%"></i>` : ''}</div></div>`;
 
@@ -1867,9 +1872,9 @@ function renderBudgetTop(pred, budget, spent, sheet) {
       <div class="bd-legend"><span><i class="k-spent"></i>Spent</span><span><i class="k-plan"></i>Plan</span></div>
       <div class="bd-stats"><div><b>${usd(Math.abs(left))}</b><span>${left < 0 ? 'over budget' : `left · ${pctOf(left, budget)}`}</span></div>
         <div><b class="${left < 0 ? 'warn' : ''}">${usd(Math.abs(left) / daysLeft)}</b><span>${left < 0 ? 'a day over' : 'a day'}</span></div>
-        <div><b>${before ? total : Math.max(0, daysBetween(t, end))}</b><span>${before ? `nights (${(total / 30.44).toFixed(1)} mo)` : 'days to go'}</span></div></div>
+        <div><b>${before ? total : Math.max(0, daysBetween(t, end))}</b><span>${before ? 'nights' : 'days to go'}</span></div></div>
     </section>
-    ${rows.length ? `<section class="card bd-card bd-country"><div class="bd-head"><h3>By country</h3>${rows.length > 4 ? `<button type="button" class="link" id="bd-more">${budgetShowAll ? 'Show less' : `Show all ${rows.length}`}</button>` : ''}</div>
+    ${rows.length ? `<section class="card bd-card bd-country"><div class="bd-head"><h3>By country</h3>${rows.length > 5 ? `<button type="button" class="link" id="bd-more">${budgetShowAll ? 'Show less' : `Show all ${rows.length}`}</button>` : ''}</div>
       ${shown.map(bar).join('')}
       <div class="bd-legend"><span><i class="k-spent"></i>Spent</span><span><i class="k-planbox"></i>Planned</span><span><i class="k-over"></i>Over</span></div></section>` : ''}
     ${nowCard}

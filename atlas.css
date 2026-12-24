@@ -655,3 +655,5 @@ dialog.sheet { padding: 0; width: min(520px, calc(100vw - 24px)); border-radius:
 .bd-pace { margin: -4px 0 8px; font-size: .85rem; }
 .bd-bar-top .muted b { font-size: .8rem; font-weight: 600; color: var(--text); }
 .bd-bar-top .muted b.warn { color: var(--amber); }
+.bd-bar.bd-transport { border-top: 1px solid var(--line); padding-top: 11px; }
+.bd-bar.bd-transport:first-of-type { border-top: 0; padding-top: 0; }
