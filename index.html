@@ -385,29 +385,41 @@
     <p id="scrap-empty" class="empty">Nothing here yet. Add a photo, a thought or a favorite place, and it lands under the city you're in.</p>
   </section>
 
-  <!-- To-dos -->
-  <section id="view-todos" class="view page" hidden>
-    <div class="page-head">
+  <!-- To-Do: real logistics, city by city along the route. -->
+  <section id="view-todos" class="view page todo-page" hidden>
+    <div class="todo-head">
       <div>
-        <h2>To-dos</h2>
-        <p class="muted">Reminders built from your trip, plus your own tasks.</p>
+        <h2 class="serif">To-Do</h2>
+        <p id="todo-stats" class="muted"></p>
+        <p class="todo-legend"><span class="spark" aria-hidden="true">+</span> Suggested by Open Atlas
+          <span class="sep"></span><span class="hint-touch">Swipe left: Done or Not needed</span><span class="hint-mouse">Use the ⋯ on a row: Done or Not needed</span></p>
       </div>
+      <div id="todo-ring" class="todo-ring"></div>
     </div>
-    <form id="todo-form" class="card todo-add">
-      <input name="text" placeholder="Add a task, e.g. Buy a universal adapter" required />
-      <input name="due" type="date" title="Due date (optional)" />
-      <button type="submit" class="primary">Add</button>
-    </form>
+    <div id="todo-route" class="todo-route"></div>
+    <p id="todos-empty" class="empty" hidden>You're all caught up.</p>
     <section id="schengen-card" class="card" hidden></section>
-    <div class="card flush">
-      <ul id="todo-list" class="task-list"></ul>
-      <p id="todos-empty" class="empty" hidden>You're all caught up.</p>
-    </div>
-    <details id="done-section" class="done-section" hidden>
-      <summary id="done-summary">Done</summary>
-      <ul id="done-list" class="task-list"></ul>
-    </details>
+    <button id="btn-todo-add" class="primary fab owner-only" type="button">+ Add</button>
   </section>
+
+  <dialog id="todo-dialog" class="sheet">
+    <form id="todo-form" method="dialog" class="todo-form">
+      <h2 class="serif">Add a to-do</h2>
+      <label>What needs doing
+        <input name="text" placeholder="e.g. Buy a universal adapter" required autocomplete="off" />
+      </label>
+      <label>City <span class="muted">(optional)</span>
+        <select name="stop"></select>
+      </label>
+      <label>Due <span class="muted">(optional)</span>
+        <input name="due" type="date" />
+      </label>
+      <div class="dialog-actions">
+        <button type="button" id="todo-cancel" class="ghost">Cancel</button>
+        <button type="submit" class="primary">Add</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- Profile: travel preferences -->
   <section id="view-profile" class="view page" hidden>

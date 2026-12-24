@@ -421,3 +421,82 @@ dialog.sheet { padding: 0; width: min(520px, calc(100vw - 24px)); border-radius:
 /* You menu rows: label, then a quiet second line. */
 .you-menu button, .you-menu .button { display: block; text-align: left; }
 .you-menu small { display: block; }
+
+/* =====================================================================
+   To-Do: route line (layout C)
+   ===================================================================== */
+
+.todo-page { max-width: 760px; padding-bottom: 110px; }
+.todo-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 22px; }
+.todo-head h2 { font-size: 2.6rem; font-weight: 400; margin: 0; line-height: 1; }
+.todo-head #todo-stats { margin: 8px 0 4px; }
+.todo-legend { font-size: .82rem; color: var(--muted); margin: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
+.todo-legend .sep { display: none; }
+.hint-mouse { display: none; }
+@media (hover: hover) and (pointer: fine) { .hint-touch { display: none; } .hint-mouse { display: inline; } }
+.spark { color: var(--accent); font-weight: 700; margin-left: 6px; font-size: .95em; }
+.todo-legend .spark { margin: 0 2px 0 0; }
+.todo-ring { position: relative; width: 84px; height: 84px; flex: none; }
+.todo-ring span { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 700; font-size: .95rem; }
+
+.todo-route { position: relative; padding-left: 26px; }
+.todo-route::before { content: ""; position: absolute; left: 7px; top: 14px; bottom: 30px; width: 2px; background: var(--line); }
+.todo-group { position: relative; margin-bottom: 26px; }
+.route-dot { position: absolute; left: -26px; top: 14px; width: 16px; height: 16px; border-radius: 50%; background: var(--bg); border: 2px solid var(--accent); }
+.todo-group.now .route-dot { background: var(--accent); box-shadow: 0 0 0 4px rgba(79,174,134,.2); }
+.todo-city { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.todo-city .thumb { width: 46px; height: 46px; border-radius: 11px; }
+.icon-thumb { display: grid; place-items: center; color: var(--accent); }
+.icon-thumb .i { width: 20px; height: 20px; }
+.todo-city-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.todo-city h3 { font-size: 1.45rem; font-weight: 400; margin: 0; line-height: 1.1; }
+.todo-city .muted { font-size: .84rem; }
+.mini-bar { width: 70px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; flex: none; }
+.mini-bar span { display: block; height: 100%; background: var(--accent); }
+.todo-card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+.todo-card .task-list { margin: 0; padding: 0; list-style: none; }
+
+.task { position: relative; display: flex; align-items: center; gap: 12px; padding: 12px 16px; min-height: 58px; border-bottom: 1px solid var(--line-2); overflow: hidden; }
+.task:last-child { border-bottom: none; }
+.check { width: 26px; height: 26px; min-height: 0; border-radius: 50%; border: 2px solid #5b6d65; background: transparent; padding: 0; flex: none; }
+.check:hover { border-color: var(--accent); background: transparent; }
+.task.done .check { background: var(--accent); border-color: var(--accent); }
+.task.done .check::after { content: ""; display: block; width: 7px; height: 12px; border: solid var(--accent-ink); border-width: 0 2.5px 2.5px 0; transform: translate(7px, 3px) rotate(45deg); }
+.check.skip { border-style: dashed; }
+.task.done .task-text, .task.skipped .task-text { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(180,196,188,.4); }
+.task-body { flex: 1; min-width: 0; }
+.task-text { font-size: .98rem; }
+.task-meta { font-size: .8rem; color: var(--faint); margin-top: 2px; }
+.task-when { font-size: .84rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.task-when.overdue { color: var(--amber); }
+.task.overdue { border-left: none; }
+.task-more { background: transparent; border: none; color: var(--faint); width: 36px; height: 36px; min-height: 0; padding: 0; font-size: 1.1rem; display: none; }
+@media (hover: hover) and (pointer: fine) { .task-more { display: block; } }
+.task-actions { position: absolute; top: 0; bottom: 0; right: 0; display: flex; transform: translateX(100%); transition: transform .2s ease; }
+.task.reveal .task-actions { transform: none; }
+.task-actions button { border: none; border-radius: 0; min-width: 96px; font-weight: 600; }
+.act-done { background: var(--accent); color: var(--accent-ink); }
+.act-skip { background: #2a3631; color: var(--ink); }
+.fold { width: 100%; text-align: left; border: none; border-top: 1px solid var(--line-2); border-radius: 0; background: transparent; color: var(--muted); font-size: .84rem; font-weight: 600; padding: 12px 16px; min-height: 44px; }
+.fold::after { content: " ›"; }
+.fold.open::after { content: " ⌄"; }
+.folded { border-top: 1px solid var(--line-2); }
+.all-set { padding: 14px 16px; color: var(--muted); font-size: .9rem; }
+.task.skipped .link { font-size: .82rem; }
+
+.fab { position: fixed; right: max(20px, calc((100vw - 760px) / 2 - 80px)); bottom: 28px; z-index: 30; padding: 12px 22px; font-size: 1rem; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
+@media (max-width: 860px) { .fab { right: 16px; bottom: calc(86px + env(safe-area-inset-bottom)); } .todo-head h2 { font-size: 2.3rem; } }
+
+.todo-form { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+.todo-form h2 { margin: 0; font-weight: 400; }
+.todo-form label { display: flex; flex-direction: column; gap: 6px; font-weight: 600; font-size: .9rem; }
+.todo-form input, .todo-form select { min-height: 46px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Home's short To-Do list uses the same rows, without the extras. */
+.home-todo .task { padding: 10px 0; }
+.task .task-meta, .task.overdue .task-meta, .task.soon .task-meta { color: var(--faint); }
+.task.overdue .task-text, .task.soon .task-text { color: var(--ink); }
+.later-btn { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: transparent; border: 1px dashed var(--line); border-radius: 14px; padding: 14px 16px; margin-bottom: 26px; color: var(--ink); font-weight: 600; min-height: 52px; }
+.later-btn .route-dot { left: -26px; top: 18px; border-color: var(--faint); }
+.later-btn .muted { margin-left: auto; color: var(--accent); }

@@ -1040,12 +1040,30 @@ function autoTodos() {
   if (t < state.trip.start) {
     [
       ['passport', 'Check your passport is valid for 6+ months after you get home', 90],
+      ['vaccines', 'Check which vaccines you need (CDC travel pages)', 60],
       ['insurance', 'Get travel insurance', 30],
       ['phone', 'Sort out an international phone plan or eSIM', 14],
       ['bank', "Tell your bank and card companies you'll be abroad", 7],
       ['docs', 'Save copies of your passport and bookings where you can reach them offline', 7],
     ].forEach(([key, text, days]) => add(`pre:${key}`, text, daysBefore(state.trip.start, days)));
   }
+
+  // Per country: entry rules (one for the whole Schengen area), a local SIM, cash.
+  const seenCountry = new Set();
+  let lastCurrency = 'USD';
+  stops.forEach((s) => {
+    const code = countryCodeOf(s) || s.country;
+    const cur = currencyFor(s);
+    const newCountry = !seenCountry.has(code);
+    seenCountry.add(code);
+    if (s.arrive >= t && newCountry) {
+      add(`sim:${code}`, `Get a local SIM or eSIM for ${s.country}`, s.arrive, { stopId: s.id, short: 'Get a local SIM or eSIM' });
+    }
+    if (s.arrive >= t && cur !== 'USD' && cur !== lastCurrency) {
+      add(`cash:${cur}:${s.id}`, `Get some ${cur} for ${s.country}`, daysBefore(s.arrive, 1), { stopId: s.id, short: `Get some ${cur}`, hint: 'An ATM on arrival usually beats exchange desks' });
+    }
+    lastCurrency = cur;
+  });
 
   // Entry rules: one reminder for the Schengen area, one per other country.
   const seen = new Set();
@@ -1056,11 +1074,11 @@ function autoTodos() {
     seen.add(key);
     if (key === 'schengen') {
       add('entry:schengen', 'Check Schengen entry rules (passport, 90-day limit, ETIAS)', daysBefore(s.arrive, 45), {
-        hint: 'Covers most of your Europe stops. Official info: travel-europe.europa.eu',
+        hint: 'Official info: travel-europe.europa.eu', stopId: s.id, short: 'Check Schengen entry rules',
       });
     } else {
       add(`entry:${key}`, `Check entry & visa rules for ${s.country}`, daysBefore(s.arrive, 45), {
-        hint: 'Look up the official government site: visa or e-visa, passport validity, arrival forms.',
+        hint: 'Visa or e-visa, passport validity, arrival forms', short: `Check entry & visa rules for ${s.country}`,
         stopId: s.id,
       });
     }
@@ -1074,7 +1092,7 @@ function autoTodos() {
     if (!hasTransport && from) {
       const how = noEmoji(s.transport).toLowerCase() || 'travel';
       add(`transport:${s.id}`, `Book ${how} to ${s.name}`, daysBefore(s.arrive, 30), {
-        hint: `From ${from} · ${fmtDate(s.arrive)}`, stopId: s.id,
+        hint: `From ${from} · ${fmtDate(s.arrive)}`, stopId: s.id, short: `Book your ${how === 'plane' ? 'flight' : how} from ${from}`,
       });
     }
     const nights = daysBetween(s.arrive, s.depart);
@@ -1082,9 +1100,14 @@ function autoTodos() {
       (b.stopId === s.id || (dayOf(b.start) <= s.arrive && s.arrive < dayOf(b.end || b.start))));
     if (nights > 0 && !hasStay) {
       add(`stay:${s.id}`, `Book a place to stay in ${s.name}`, daysBefore(s.arrive, 30), {
-        hint: `${fmtDate(s.arrive)} – ${fmtDate(s.depart)} · ${nights} night${nights === 1 ? '' : 's'}`, stopId: s.id,
+        hint: `${nights} night${nights === 1 ? '' : 's'}`, stopId: s.id, short: 'Book a stay',
       });
     }
+  });
+
+  // Leaving each stop: pack and check out.
+  stops.filter((s) => s.depart >= t && daysBetween(s.arrive, s.depart) > 0).forEach((s) => {
+    add(`checkout:${s.id}`, `Pack and check out of ${s.name}`, s.depart, { stopId: s.id, short: 'Pack and check out' });
   });
 
   // Getting home.
@@ -1092,7 +1115,7 @@ function autoTodos() {
   if (home && last && last.depart >= t &&
       !bookings.some((b) => isTransport(b) && dayOf(b.start) >= last.depart)) {
     add('home', `Book your flight home to ${home.name}`, daysBefore(last.depart, 60), {
-      hint: `From ${last.name} · ${fmtDate(last.depart)}`,
+      hint: `From ${last.name} · ${fmtDate(last.depart)}`, stopId: last.id,
     });
   }
 
@@ -1100,24 +1123,29 @@ function autoTodos() {
   bookings.filter((b) => dayOf(b.start) >= t).forEach((b) => {
     if (b.type === 'flight') {
       add(`checkin:${b.id}`, `Check in online: ${b.title}`, daysBefore(dayOf(b.start), 1), {
-        hint: 'Online check-in usually opens 24 hours before departure.', bookingId: b.id,
+        hint: 'Online check-in usually opens 24 hours before departure.', bookingId: b.id, stopId: b.stopId,
       });
     }
     const missing = [b.type === 'stay' && !b.address && 'address', !b.confirmation && 'confirmation code'].filter(Boolean);
     if (missing.length) {
-      add(`details:${b.id}`, `Add the ${missing.join(' and ')} for ${b.title}`, daysBefore(dayOf(b.start), 14), { bookingId: b.id });
+      add(`details:${b.id}`, `Add the ${missing.join(' and ')} for ${b.title}`, daysBefore(dayOf(b.start), 14), { bookingId: b.id, stopId: b.stopId });
     }
   });
 
   return list;
 }
 
+// Every to-do, suggested and your own. "Not needed" ones are left out here;
+// notNeededTodos() lists them (they still count toward progress).
 function allTodos() {
   const marks = state.todoState;
   const auto = autoTodos()
     .filter((x) => marks[x.id] !== 'dismissed')
     .map((x) => ({ ...x, done: marks[x.id] === 'done' }));
-  return [...auto, ...state.todos];
+  return [...auto, ...state.todos.filter((x) => !x.notNeeded)];
+}
+function notNeededTodos() {
+  return [...autoTodos().filter((x) => state.todoState[x.id] === 'dismissed'), ...state.todos.filter((x) => x.notNeeded)];
 }
 const byDue = (a, b) => (a.due || '9999').localeCompare(b.due || '9999');
 const openTodos = () => allTodos().filter((x) => !x.done).sort(byDue);
@@ -1131,26 +1159,58 @@ function dueInfo(due) {
   return { text: `Due ${fmtDate(due)}`, cls: '' };
 }
 
-function todoItem(x, { compact = false } = {}) {
+// One to-do row: a round check, the text (a green spark if Open Atlas
+// suggested it), and when it's due. Swipe left (or use the ⋯) for Done or Not needed.
+function todoItem(x, { compact = false, grouped = false } = {}) {
+  const text = grouped && x.short ? x.short : x.text;
   const due = dueInfo(x.due);
   const li = document.createElement('li');
   li.className = `task ${x.done ? 'done' : due.cls}`;
+  const when = !x.due ? '' : due.cls === 'overdue' ? 'Overdue'
+    : daysBetween(toISO(today()), x.due) <= 6 && daysBetween(toISO(today()), x.due) >= 0
+      ? (x.due === toISO(today()) ? 'Today' : parseDate(x.due).toLocaleDateString(undefined, { weekday: 'short' }))
+      : fmtDate(x.due);
   li.innerHTML = `
-    <input type="checkbox" ${x.done ? 'checked' : ''} aria-label="Done" ${readOnly ? 'disabled' : ''} />
+    <button type="button" class="check" role="checkbox" aria-checked="${x.done}" aria-label="Done" ${readOnly ? 'disabled' : ''}></button>
     <div class="task-body">
-      <div class="task-text">${escapeHTML(x.text)}</div>
-      <div class="task-meta">${[due.text, !compact && x.hint && escapeHTML(x.hint), x.auto && !compact && 'Suggested']
-        .filter(Boolean).join(' · ')}</div>
+      <div class="task-text">${escapeHTML(text)}${x.auto ? '<span class="spark" title="Suggested by Open Atlas">+</span>' : ''}</div>
+      ${!compact && x.hint ? `<div class="task-meta">${escapeHTML(x.hint)}</div>` : ''}
     </div>
-    ${compact || readOnly ? '' : `<button type="button" class="task-x" title="${x.auto ? 'Dismiss' : 'Delete'}">×</button>`}`;
-  li.querySelector('input').addEventListener('change', (e) => setTodoDone(x, e.target.checked));
-  li.querySelector('.task-x')?.addEventListener('click', () => removeTodo(x));
+    <span class="task-when ${due.cls}">${when}</span>
+    ${compact || readOnly ? '' : `<button type="button" class="task-more" aria-label="More">⋯</button>
+    <div class="task-actions">
+      <button type="button" class="act-done">${x.done ? 'Not done' : 'Done'}</button>
+      <button type="button" class="act-skip">${x.auto ? 'Not needed' : 'Delete'}</button>
+    </div>`}`;
+  li.querySelector('.check').addEventListener('click', (e) => { e.stopPropagation(); setTodoDone(x, !x.done); });
+  li.querySelector('.act-done')?.addEventListener('click', () => setTodoDone(x, !x.done));
+  li.querySelector('.act-skip')?.addEventListener('click', () => removeTodo(x));
+  li.querySelector('.task-more')?.addEventListener('click', (e) => { e.stopPropagation(); li.classList.toggle('reveal'); });
   li.querySelector('.task-body').addEventListener('click', () => {
+    if (li.classList.contains('reveal')) { li.classList.remove('reveal'); return; }
     if (x.bookingId) showBooking(x.bookingId);
     else if (x.stopId) showStop(x.stopId);
   });
   if (x.bookingId || x.stopId) li.querySelector('.task-body').classList.add('clickable');
+  if (!compact && !readOnly) addSwipe(li);
   return li;
+}
+
+// Swipe a row left to show Done / Not needed; swipe right to hide them.
+function addSwipe(li) {
+  let x0 = null; let y0 = 0;
+  li.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+  li.addEventListener('touchend', (e) => {
+    if (x0 == null) return;
+    const dx = e.changedTouches[0].clientX - x0;
+    const dy = Math.abs(e.changedTouches[0].clientY - y0);
+    x0 = null;
+    if (dy > 30) return;
+    if (dx < -50) {
+      document.querySelectorAll('.task.reveal').forEach((r) => r !== li && r.classList.remove('reveal'));
+      li.classList.add('reveal');
+    } else if (dx > 50) li.classList.remove('reveal');
+  });
 }
 
 function setTodoDone(x, done) {
@@ -1164,55 +1224,146 @@ function setTodoDone(x, done) {
   render();
 }
 
+// Suggested: mark Not needed (it still counts as handled). Your own: delete.
 function removeTodo(x) {
   if (x.auto) state.todoState[x.id] = 'dismissed';
   else state.todos = state.todos.filter((t) => t.id !== x.id);
   save();
   render();
 }
+function restoreTodo(x) {
+  if (x.auto) delete state.todoState[x.id];
+  save();
+  render();
+}
 
+// + Add: text, an optional city and an optional date.
+const todoDialog = $('#todo-dialog');
+$('#btn-todo-add').addEventListener('click', () => {
+  const t = toISO(today());
+  const stops = sortedStops();
+  const here = stops.find((s) => stopStatus(s) === 'current');
+  $('#todo-form').elements.stop.innerHTML = '<option value="">No city (anytime)</option>' + stops
+    .filter((s) => s.depart >= t)
+    .map((s) => `<option value="${s.id}"${s === here ? ' selected' : ''}>${escapeHTML(s.name)} · ${fmtDate(s.arrive)}</option>`).join('');
+  todoDialog.showModal();
+  $('#todo-form').elements.text.focus();
+});
+$('#todo-cancel').addEventListener('click', () => todoDialog.close());
 $('#todo-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const f = e.target.elements;
   const text = f.text.value.trim();
   if (!text) return;
-  state.todos.push({ id: uid(), text, due: f.due.value, done: false });
+  state.todos.push({ id: uid(), text, due: f.due.value, stopId: f.stop.value || undefined, done: false });
   e.target.reset();
+  todoDialog.close();
   save();
   render();
 });
 
+const openTodoGroups = new Set(); // groups whose done items are unfolded
+let showLaterTodos = false;
+
 function renderTodos() {
-  const open = openTodos();
-  const done = allTodos().filter((x) => x.done);
-  const list = $('#todo-list');
-  list.innerHTML = '';
-  // Group under "Overdue", then one heading per month, so it reads like a calendar.
   const t = toISO(today());
-  const groupOf = (x) => !x.due ? 'No date'
-    : x.due < t ? 'Overdue'
-      : parseDate(x.due).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-  let current = null;
-  open.forEach((x) => {
-    const group = groupOf(x);
-    if (group !== current) {
-      current = group;
-      const count = open.filter((y) => groupOf(y) === group).length;
-      const head = document.createElement('li');
-      head.className = `section-head${group === 'Overdue' ? ' overdue' : ''}`;
-      head.textContent = `${group} · ${count}`;
-      list.appendChild(head);
-    }
-    list.appendChild(todoItem(x));
+  const all = allTodos();
+  const skipped = notNeededTodos();
+  const open = all.filter((x) => !x.done);
+  const done = all.filter((x) => x.done);
+  const total = all.length + skipped.length;
+  const pct = total ? Math.round(((done.length + skipped.length) / total) * 100) : 100;
+
+  // Header: ring and counts.
+  $('#todo-ring').innerHTML = `${ring(pct / 100)}<span>${pct}%</span>`;
+  $('#todo-stats').textContent = `${open.length} left · ${done.length} done · ${skipped.length} not needed`;
+
+  // Group: before the trip, then each city in trip order, then anytime.
+  const stops = sortedStops();
+  const groups = [];
+  const groupFor = (x) => (x.id.startsWith?.('auto:pre:') ? 'pre' : x.stopId && stops.some((s) => s.id === x.stopId) ? x.stopId : 'any');
+  const keys = ['pre', ...stops.map((s) => s.id), 'any'];
+  keys.forEach((k) => {
+    const items = all.filter((x) => groupFor(x) === k);
+    const nn = skipped.filter((x) => groupFor(x) === k);
+    if (!items.length && !nn.length) return;
+    const s = stops.find((y) => y.id === k);
+    // Past cities only show while they still have open items.
+    if (s && s.depart < t && !items.some((x) => !x.done)) return;
+    groups.push({ key: k, stop: s, items, nn });
   });
-  $('#todos-empty').hidden = open.length > 0;
-  $('#done-section').hidden = !done.length;
-  $('#done-summary').textContent = `Done (${done.length})`;
-  $('#done-list').innerHTML = '';
-  done.forEach((x) => $('#done-list').appendChild(todoItem(x)));
+
+  // Show what's close: everything up to and including the next three cities;
+  // the rest waits under "Later".
+  const firstFuture = groups.findIndex((g) => g.stop && g.stop.arrive > t);
+  const cut = firstFuture < 0 ? groups.length : firstFuture + 3;
+  const shown = showLaterTodos ? groups : groups.filter((g, i) => i < cut || g.key === 'any');
+  const hiddenGroups = groups.length - shown.length;
+  const el = $('#todo-route');
+  el.innerHTML = '';
+  shown.forEach((g) => {
+    const openItems = g.items.filter((x) => !x.done).sort(byDue);
+    const doneItems = g.items.filter((x) => x.done);
+    const all2 = g.items.length + g.nn.length;
+    const handled = doneItems.length + g.nn.length;
+    const st = g.stop ? stopStatus(g.stop) : '';
+    const sec = document.createElement('section');
+    sec.className = `todo-group${st === 'current' ? ' now' : ''}`;
+    sec.dataset.key = g.key;
+    const title = g.key === 'pre' ? 'Before the trip' : g.key === 'any' ? 'Anytime' : escapeHTML(g.stop.name);
+    const sub = g.key === 'pre' ? `Before ${fmtDate(state.trip.start)}` : g.key === 'any' ? 'Your own, no city'
+      : st === 'current' ? `Now · until ${fmtDate(g.stop.depart)}`
+        : `${parseDate(g.stop.arrive).toLocaleDateString(undefined, { weekday: 'short' })} · ${shortRange(g.stop.arrive, g.stop.depart)}`;
+    sec.innerHTML = `
+      <span class="route-dot"></span>
+      <div class="todo-city">
+        ${g.stop ? '<span class="thumb photo"><img alt="" /></span>' : `<span class="thumb icon-thumb">${icon(g.key === 'pre' ? 'plane' : 'pin')}</span>`}
+        <div class="todo-city-text"><h3 class="serif">${title}</h3><span class="muted">${sub}</span></div>
+        <span class="mini-bar" title="${handled} of ${all2} handled"><span style="width:${all2 ? (handled / all2) * 100 : 0}%"></span></span>
+      </div>
+      <div class="todo-card">
+        <ul class="task-list"></ul>
+        ${handled ? `<button type="button" class="fold">${[doneItems.length && `${doneItems.length} done`, g.nn.length && `${g.nn.length} not needed`].filter(Boolean).join(' · ')}</button>
+        <ul class="task-list folded" hidden></ul>` : ''}
+      </div>`;
+    const ul = sec.querySelector('.task-list');
+    openItems.forEach((x) => ul.appendChild(todoItem(x, { grouped: true })));
+    if (!openItems.length) ul.innerHTML = '<li class="all-set">All set here.</li>';
+    const folded = sec.querySelector('.folded');
+    if (folded) {
+      doneItems.forEach((x) => folded.appendChild(todoItem(x, { grouped: true })));
+      g.nn.forEach((x) => {
+        const li = document.createElement('li');
+        li.className = 'task skipped';
+        li.innerHTML = `<span class="check skip" aria-hidden="true"></span><div class="task-body"><div class="task-text">${escapeHTML(x.short || x.text)}</div></div><button type="button" class="link">Bring back</button>`;
+        li.querySelector('button').addEventListener('click', () => restoreTodo(x));
+        folded.appendChild(li);
+      });
+      folded.hidden = !openTodoGroups.has(g.key);
+      sec.querySelector('.fold').classList.toggle('open', !folded.hidden);
+      sec.querySelector('.fold').addEventListener('click', () => {
+        if (openTodoGroups.has(g.key)) openTodoGroups.delete(g.key); else openTodoGroups.add(g.key);
+        renderTodos();
+      });
+    }
+    if (g.stop) Atlas.setPhoto(sec.querySelector('.thumb img'), g.stop, 330);
+    el.appendChild(sec);
+  });
+  if (hiddenGroups) {
+    const later = groups.filter((g) => !shown.includes(g));
+    const n = later.reduce((k, g) => k + g.items.filter((x) => !x.done).length, 0);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'later-btn';
+    btn.innerHTML = `<span class="route-dot"></span>Later · ${plural(later.length, 'city').replace('citys', 'cities')} · ${n} to do <span class="muted">Show</span>`;
+    btn.addEventListener('click', () => { showLaterTodos = true; renderTodos(); });
+    const anyIdx = [...el.children].findIndex((c) => c.dataset.key === 'any');
+    el.insertBefore(btn, anyIdx >= 0 ? el.children[anyIdx] : null);
+  }
+  $('#todos-empty').hidden = groups.length > 0;
 
   // Badge on the tab: things overdue or due within two weeks.
-  const urgent = open.filter((x) => x.due && daysBetween(toISO(today()), x.due) <= 14).length;
+  const urgent = open.filter((x) => x.due && daysBetween(t, x.due) <= 14).length;
   $('#todo-count').textContent = urgent;
   $('#todo-count').hidden = !urgent || readOnly;
 
@@ -1220,11 +1371,11 @@ function renderTodos() {
   const card = $('#schengen-card');
   card.hidden = !sch;
   if (sch) {
-    const pct = Math.min(100, (sch.max / 90) * 100);
+    const pct2 = Math.min(100, (sch.max / 90) * 100);
     const level = sch.max > 90 ? 'over' : sch.max > 80 ? 'close' : 'ok';
     card.innerHTML = `
       <div class="card-head"><h2>Schengen 90-day limit</h2><span class="pill ${level}">${sch.max} / 90 days</span></div>
-      <div class="meter ${level}"><div style="width:${pct}%"></div></div>
+      <div class="meter ${level}"><div style="width:${pct2}%"></div></div>
       <p class="muted">${sch.max > 90
         ? `Your plan has you in the Schengen area for ${sch.max} days in one 180-day window. US passport holders can stay 90. Shorten some Schengen stops or move them outside the area.`
         : `Your busiest 180-day window (ending ${fmtDate(sch.worstEnd)}) has ${sch.max} Schengen days, so you're within the 90-day limit for US passport holders.`}
