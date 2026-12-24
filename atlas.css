@@ -652,3 +652,6 @@ dialog.sheet { padding: 0; width: min(520px, calc(100vw - 24px)); border-radius:
 .sheet-details > summary::-webkit-details-marker { display: none; }
 .sheet-details > summary h2::after { content: ' +'; color: var(--accent); font-family: var(--sans); font-size: 1rem; }
 .sheet-details[open] > summary h2::after { content: ' −'; }
+.bd-pace { margin: -4px 0 8px; font-size: .85rem; }
+.bd-bar-top .muted b { font-size: .8rem; font-weight: 600; color: var(--text); }
+.bd-bar-top .muted b.warn { color: var(--amber); }
