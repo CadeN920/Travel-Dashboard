@@ -1,4 +1,4 @@
-// Wanderlog — a tiny travel tracker. Data lives in localStorage and, when
+// Open Atlas (formerly Wanderlog) — a tiny travel tracker. Data lives in localStorage and, when
 // signed in, is also synced to Supabase so every device sees the same trip.
 
 const STORAGE_KEY = 'wanderlog-v1';
@@ -23,6 +23,7 @@ const ICONS = {
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.5 3-5.5 6.5-5.5s6.5 2 6.5 5.5M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c2 .6 3.5 2.3 3.5 5.2"/>',
 };
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] ?? ICONS.ticket}</svg>`;
 // Older saved trips stored transport as e.g. "✈️ Plane"; keep just the words.
 const noEmoji = (t) => String(t ?? '')
@@ -94,6 +95,7 @@ function defaultState() {
     todoState: {},
     profile: {},
     wishlist: [],
+    notForMe: [],
     money: { budget: null, expenses: [], extras: [] },
     asiaPlan: null,
     planSync: null,
@@ -168,6 +170,7 @@ function migrate(data) {
     w.lat = w.lat == null ? null : num(w.lat);
     w.lng = w.lng == null ? null : num(w.lng);
   });
+  data.notForMe = (Array.isArray(data.notForMe) ? data.notForMe : []).map(str).slice(0, 2000); // Discover picks you hid
   data.todos ??= [];        // your own tasks
   data.todoState ??= {};    // suggested reminders you've ticked off or dismissed
   data.profile ??= {};      // travel-preferences quiz answers
@@ -265,11 +268,12 @@ async function openWith(key, box) {
 }
 const sealTrip = (obj) => sealWith(vault.key, obj, { kdf: 'PBKDF2-SHA256', iter: vault.iter, salt: toB64(vault.salt) });
 
-// The family link's snapshot: no booking codes, links or notes, no to-dos,
+// The family link's snapshot: no booking codes, links, notes or addresses, no to-dos,
 // profile, wishlist or the snapshot key itself.
 function familySnapshot(s) {
-  const { todos, todoState, profile, wishlist, shareKey, money, asiaPlan, planSync, ...rest } = s;
-  return { ...rest, bookings: (s.bookings || []).map(({ confirmation, link, notes, ...b }) => b) };
+  const { todos, todoState, profile, wishlist, notForMe, shareKey, scrapKey, money, asiaPlan, planSync, ...rest } = s;
+  // Exact addresses stay private too: family sees the place name and dates.
+  return { ...rest, bookings: (s.bookings || []).map(({ confirmation, link, notes, address, ...b }) => b) };
 }
 const newShareKey = () => toB64url(crypto.getRandomValues(new Uint8Array(32)));
 const shareCryptoKey = (k) => crypto.subtle.importKey('raw', fromB64url(k), 'AES-GCM', false, ['encrypt', 'decrypt']);
@@ -322,6 +326,8 @@ const viewToken = new URLSearchParams(location.search).get('view');
 const readOnly = !!viewToken;
 // An encrypted trip's family link carries its key after '#': ?view=…#k=…
 const shareKeyFromUrl = readOnly ? new URLSearchParams(location.hash.slice(1)).get('k') : null;
+// The scrapbook's key travels in the family link too ("&s=…"), never through the database.
+const scrapKeyFromUrl = readOnly ? new URLSearchParams(location.hash.slice(1)).get('s') : null;
 
 let state = readOnly ? defaultState() : load();
 let filter = 'all';
@@ -410,15 +416,15 @@ const pinIcon = (cls, label) => {
 function drawLeg(a, b, style) {
   const d = b.lng - a.lng;
   if (Math.abs(d) <= 180) {
-    L.polyline([[a.lat, a.lng], [b.lat, b.lng]], style).addTo(markerLayer);
+    L.polyline([[a.lat, a.lng], [b.lat, b.lng]], style).addTo(routeLayer);
     return;
   }
   const edge = d > 0 ? -180 : 180;
   const bLng = b.lng + (d > 0 ? -360 : 360);
   const t = (edge - a.lng) / (bLng - a.lng);
   const lat = a.lat + t * (b.lat - a.lat);
-  L.polyline([[a.lat, a.lng], [lat, edge]], style).addTo(markerLayer);
-  L.polyline([[lat, -edge], [b.lat, b.lng]], style).addTo(markerLayer);
+  L.polyline([[a.lat, a.lng], [lat, edge]], style).addTo(routeLayer);
+  L.polyline([[lat, -edge], [b.lat, b.lng]], style).addTo(routeLayer);
 }
 
 function popupHTML(s) {
@@ -429,11 +435,70 @@ function popupHTML(s) {
     ${s.notes ? `<p style="margin:6px 0 0">${escapeHTML(s.notes)}</p>` : ''}</div>`;
 }
 
+// Zoomed out (below this), stops merge into one bubble per country.
+const COUNTRY_ZOOM = 5;
+const routeLayer = L.layerGroup().addTo(map);
 function renderMap(fit = false) {
+  renderMarkers();
+  renderRoute();
+  if (fit) {
+    userMovedMap = false;
+    fitToTrip();
+  }
+}
+map.on('zoomend', () => renderMarkers());
+
+function renderMarkers() {
   markerLayer.clearLayers();
   const stops = sortedStops();
   const ideas = ideaStops();
   const home = state.trip.home;
+
+  if (map.getZoom() < COUNTRY_ZOOM && stops.length) {
+    const byCountry = new Map();
+    stops.forEach((s, i) => {
+      const k = (s.country || s.name).toLowerCase();
+      if (!byCountry.has(k)) byCountry.set(k, []);
+      byCountry.get(k).push({ s, n: i + 1 });
+    });
+    const placed = [];
+    // Longest stays get their name first; crowded neighbours become dots.
+    const nightsIn = (g) => g.reduce((n, { s }) => n + Math.max(0, daysBetween(s.arrive, s.depart)), 0);
+    [...byCountry.values()].sort((a, b) => nightsIn(b) - nightsIn(a)).forEach((group) => {
+      let lat = group.reduce((a, { s }) => a + s.lat, 0) / group.length;
+      let lng = group.reduce((a, { s }) => a + s.lng, 0) / group.length;
+      // Where labels would overlap, show a small dot instead (name on hover).
+      const pt = map.latLngToContainerPoint([lat, lng]);
+      const crowded = placed.some((q) => Math.abs(q.x - pt.x) < 90 && Math.abs(q.y - pt.y) < 30);
+      if (!crowded) placed.push(pt);
+      const first = group[0].s;
+      const current = group.some(({ s }) => stopStatus(s) === 'current');
+      const name = escapeHTML(first.country || first.name);
+      const count = group.length;
+      const html = crowded
+        ? `<div class="pin country dot ${first.continent}${current ? ' current' : ''}"></div>`
+        : `<div class="pin country ${first.continent}${current ? ' current' : ''}">${name}${count > 1 ? ` <b>${count}</b>` : ''}</div>`;
+      const m = L.marker([lat, lng], { icon: L.divIcon({ className: '', html, iconSize: null }), riseOnHover: true })
+        .addTo(markerLayer);
+      if (crowded) m.bindTooltip(`${name}<br><span>${fmtDate(first.arrive)} – ${fmtDate(group.at(-1).s.depart)}</span>`, { direction: 'top', offset: [0, -10], className: 'country-tip' });
+      m.on('click', () => {
+        userMovedMap = true;
+        const pts = group.map(({ s }) => [s.lat, s.lng]);
+        if (pts.length > 1) map.flyToBounds(pts, { padding: [60, 60], maxZoom: 8, duration: 0.8 });
+        else map.flyTo(pts[0], 7, { duration: 0.8 });
+        highlight(first.id);
+      });
+      group.forEach(({ s }) => { markersById[s.id] = m; });
+    });
+    ideas.forEach((s) => {
+      const m = L.marker([s.lat, s.lng], { icon: pinIcon(`${s.continent} idea`, '?') }).addTo(markerLayer).bindPopup(popupHTML(s));
+      markersById[s.id] = m;
+    });
+    if (home) {
+      L.marker([home.lat, home.lng], { icon: pinIcon('home', icon('stay')) }).addTo(markerLayer).bindPopup(`<strong>Home</strong> · ${escapeHTML(home.name)}`);
+    }
+    return;
+  }
 
   // Stops at the same place (e.g. Madrid twice) share one pin labelled "2·5".
   const groups = new Map();
@@ -468,7 +533,12 @@ function renderMap(fit = false) {
     L.marker([home.lat, home.lng], { icon: pinIcon('home', icon('stay')) })
       .addTo(markerLayer).bindPopup(`<strong>Home</strong> · ${escapeHTML(home.name)}`);
   }
+}
 
+function renderRoute() {
+  routeLayer.clearLayers();
+  const stops = sortedStops();
+  const home = state.trip.home;
   // Route: home -> stops -> home. Solid where you've been, dashed for what's ahead.
   const route = home && stops.length ? [home, ...stops, home] : stops;
   const offset = route === stops ? 0 : 1;
@@ -477,13 +547,8 @@ function renderMap(fit = false) {
   const doneLegs = tripOver ? route.length : lastDone + offset;
   for (let i = 0; i < route.length - 1; i++) {
     drawLeg(route[i], route[i + 1], i < doneLegs
-      ? { color: '#ff5fd8', weight: 3 }
-      : { color: '#8f86b8', weight: 2, dashArray: '6 8' });
-  }
-
-  if (fit) {
-    userMovedMap = false;
-    fitToTrip();
+      ? { color: '#4fae86', weight: 3 }
+      : { color: '#8fa39a', weight: 2, dashArray: '6 8' });
   }
 }
 
@@ -504,190 +569,230 @@ new ResizeObserver(() => {
   if (!userMovedMap) fitToTrip();
 }).observe(map.getContainer());
 
+// Scroll the Trip list to a city and flash it.
 function highlight(id) {
-  const el = document.querySelector(`[data-id="${id}"]`);
-  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const el = document.querySelector(`#trip-legs [data-id="${id}"]`);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1500);
 }
 
 // ---------- header, progress, stats ----------
 
+// The Home hero is drawn by renderHome (see the Home section).
 function renderHeader() {
-  const { name, start, end } = state.trip;
-  $('#trip-name').textContent = name;
-  $('#trip-dates').textContent = `${fmtDate(start)} – ${fmtDate(end)} · ${daysBetween(start, end)} days`;
-  document.title = `${name} · Wanderlog`;
-
-  const total = daysBetween(start, end);
-  const elapsed = daysBetween(start, toISO(today()));
-  const plural = (n) => `${n} day${n === 1 ? '' : 's'}`;
-  // Under the timeline: a color key for the regions on this trip, plus days left once you're traveling.
-  const regions = CONTINENTS.filter((c) => sortedStops().some((s) => s.continent === c));
-  const left = elapsed >= 0 && elapsed < total ? `<span>${plural(total - elapsed - 1)} to go</span>` : '';
-  $('#progress-label').innerHTML = regions.map((c) => `<span class="key ${c}">${c}</span>`).join('') + left;
-
-  // Big countdown on the right of the header.
-  const [num, label] = elapsed < 0 ? [-elapsed, elapsed === -1 ? 'day to go' : 'days to go']
-    : elapsed >= total ? ['Done', 'trip complete']
-    : [`Day ${elapsed + 1}`, `of ${total}`];
-  $('#countdown-num').textContent = num;
-  $('#countdown-label').textContent = label;
-  const now = sortedStops().find((s) => stopStatus(s) === 'current');
-  const next = sortedStops().find((s) => stopStatus(s) === 'upcoming');
-  $('#hero-eyebrow').innerHTML = now ? `Now in ${flagFor(now)}${escapeHTML(now.name)}`
-    : next ? `First stop · ${flagFor(next)}${escapeHTML(next.name)}` : 'Your trip';
-  renderTimeline();
+  document.title = `${state.trip.name} · Open Atlas`;
 }
 
-// The whole trip as one bar: a colored segment per stop (by region), month
-// markers underneath, and a line for today.
-function renderTimeline() {
-  const { start, end } = state.trip;
-  const total = Math.max(1, daysBetween(start, end));
-  const pos = (day) => Math.min(100, Math.max(0, (daysBetween(start, day) / total) * 100));
-  const t = toISO(today());
-  const segments = sortedStops().map((s) => {
-    const left = pos(s.arrive);
-    const width = Math.max(0.6, pos(s.depart) - left);
-    const cls = [s.continent, s.depart <= t && 'past', stopStatus(s) === 'current' && 'current'].filter(Boolean).join(' ');
-    return `<span class="seg ${cls}" style="left:${left}%;width:${width}%"
-      title="${escapeHTML(s.name)} · ${fmtDate(s.arrive)} – ${fmtDate(s.depart)}"></span>`;
-  }).join('');
-  const todayLine = t >= start && t <= end ? `<span class="today" style="left:${pos(t)}%"></span>` : '';
-  const ticks = [];
-  let [y, m] = start.split('-').map(Number);
-  for (;;) {
-    const first = `${y}-${String(m).padStart(2, '0')}-01`;
-    if (first > end) break;
-    const month = parseDate(first).toLocaleDateString(undefined, { month: 'short' });
-    if (first >= start) ticks.push(`<span class="tick" style="left:${pos(first)}%">${month}</span>`);
-    // Label the month the trip starts in, unless the next month's label would sit right on top of it.
-    else if (pos(`${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}-01`) > 8) {
-      ticks.push(`<span class="tick start" style="left:0">${month}</span>`);
-    }
-    [y, m] = m === 12 ? [y + 1, 1] : [y, m + 1];
-  }
-  $('#trip-timeline').innerHTML = `<div class="track">${segments}${todayLine}</div><div class="ticks">${ticks.join('')}</div>`;
-}
+// ---------- Trip: the atlas, the legs and the day-by-day list ----------
 
-function routeKm(stops) {
-  const home = state.trip.home;
-  const route = home && stops.length ? [home, ...stops, home] : stops;
-  let km = 0;
-  for (let i = 1; i < route.length; i++) km += haversine(route[i - 1], route[i]);
-  return km;
-}
+let tripFocus = null;     // 'trip' or a leg name; starts on the leg you're on
+let tripTab = 'legs';     // 'legs' or 'days'
+let streetMap = false;    // showing the street map instead of the atlas
+const legOpen = new Map(); // leg name -> open or not (the leg you're on starts open)
 
-function renderStats() {
-  const stops = sortedStops();
-  const countries = new Set(stops.map((s) => s.country.trim().toLowerCase()));
-  const nights = stops.reduce((n, s) => n + Math.max(daysBetween(s.arrive, s.depart), 0), 0);
-  const rated = stops.filter((s) => s.rating > 0);
-  const fav = rated.sort((a, b) => b.rating - a.rating)[0];
+const nightsText = (s) => plural(Math.max(0, daysBetween(s.arrive, s.depart)), 'night');
+const shortRange = (a, b) => {
+  const A = parseDate(a); const B = parseDate(b);
+  const sameMonth = A.getMonth() === B.getMonth();
+  return `${fmtDate(a)} – ${sameMonth ? B.getDate() : fmtDate(b)}`;
+};
 
-  const tiles = [
-    [stops.length, 'Stops'],
-    [countries.size, 'Countries'],
-    [new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(routeKm(stops)) + ' km', 'Distance'],
-    [nights, 'Nights planned'],
-    ideaStops().length && [ideaStops().length, 'Ideas to plan'],
-    !readOnly && stops.length && (state.money.sheet?.kind === 'overview' && state.money.sheet.totals.budget != null
-      ? [usdShort(state.money.sheet.totals.budget), 'Trip budget']
-      : [usdShort(tripEstimate().total), 'Est. trip cost']),
-    fav && [escapeHTML(fav.name), 'Top rated'],
-  ].filter(Boolean);
-  $('#stats').innerHTML = tiles
-    .map(([v, l]) => `<div class="stat"><div class="value">${v}</div><div class="label">${l}</div></div>`)
-    .join('');
-}
-
-// ---------- itinerary list ----------
-
-function addListItem(className, text, html = '') {
-  const li = document.createElement('li');
-  li.className = className;
-  li.textContent = text;
-  if (html) li.insertAdjacentHTML('afterbegin', html);
-  $('#stop-list').appendChild(li);
-}
-
-function stopItem(s, label) {
-  const status = isIdea(s) ? 'idea' : stopStatus(s);
-  const li = document.createElement('li');
-  li.className = `stop ${s.continent} ${status} ${s.status}`;
-  li.dataset.id = s.id;
-  const safePhoto = /^https?:\/\//i.test(s.photo || '') ? s.photo : '';
-  const nights = isIdea(s) ? 0 : daysBetween(s.arrive, s.depart);
-  const when = isIdea(s)
-    ? 'No dates yet — double-click to schedule'
-    : `${fmtDate(s.arrive)} → ${fmtDate(s.depart)} · ${nights} night${nights === 1 ? '' : 's'}`;
-  const badges =
-    (status === 'current' ? '<span class="badge">You are here</span>' : '') +
-    (s.status === 'tentative' ? '<span class="badge soft">Tentative</span>' : '');
-  li.innerHTML = `
-    <div class="num">${label}</div>
-    <div>
-      <div class="title">${flagFor(s)}${escapeHTML(s.name)}${badges}</div>
-      <div class="meta">${escapeHTML(s.country)} · ${when}</div>
-      ${bookingChips(s)}
-      ${s.rating ? `<div class="rating">${'★'.repeat(s.rating)}${'☆'.repeat(5 - s.rating)}</div>` : ''}
-      ${s.notes ? `<div class="notes">${escapeHTML(s.notes)}</div>` : ''}
-      ${safePhoto ? `<img src="${escapeHTML(safePhoto)}" alt="${escapeHTML(s.name)}" loading="lazy" />` : ''}
-    </div>`;
-  li.addEventListener('click', () => {
-    userMovedMap = true;
-    map.flyTo([s.lat, s.lng], isIdea(s) ? 5 : 8, { duration: 0.8 });
-    markersById[s.id]?.openPopup();
-  });
-  li.addEventListener('dblclick', () => openStopDialog(s));
-  li.querySelectorAll('.bchip').forEach((chip) => chip.addEventListener('click', (e) => {
-    e.stopPropagation();
-    showBooking(chip.dataset.booking);
-  }));
-  $('#stop-list').appendChild(li);
+function transportGlyph(mode = '') {
+  const m = mode.toLowerCase();
+  return m.includes('train') || m.includes('rail') ? icon('train')
+    : m.includes('bus') ? icon('bus') : m.includes('ferry') || m.includes('boat') ? icon('ferry')
+    : m.includes('car') ? icon('car') : icon('plane');
 }
 
 function renderList() {
   const stops = sortedStops();
   const ideas = ideaStops();
-  const home = state.trip.home;
-  const showLegs = filter === 'all';
-  const km = (a, b) => Math.round(haversine(a, b)).toLocaleString() + ' km';
-  $('#stop-list').innerHTML = '';
+  const legs = tripLegs();
+  const t = toISO(today());
   $('#empty').hidden = stops.length + ideas.length > 0;
+  const countries = new Set(stops.map((x) => x.country.trim().toLowerCase()));
+  $('#trip-sub').textContent = stops.length
+    ? `${fmtDate(state.trip.start)} – ${fmtDate(state.trip.end)} · ${plural(stops.length, 'city').replace('citys', 'cities')} · ${countries.size} ${countries.size === 1 ? 'country' : 'countries'}`
+    : '';
 
-  if (home && stops.length && showLegs) {
-    addListItem('leg', ` From ${home.name} · ${noEmoji(stops[0].transport) || 'Plane'} · ${km(home, stops[0])}`, transportIcon(stops[0].transport));
+  // Map view buttons: Whole trip, then one per leg.
+  if (tripFocus === null && homePhase() === 'during') {
+    const t0 = toISO(today());
+    tripFocus = (stops.find((x) => stopStatus(x) === 'current') || stops.find((x) => x.arrive > t0))?.leg ?? 'trip';
   }
-  stops.forEach((s, i) => {
-    if (filter !== 'all' && s.continent !== filter) return;
-    if (s.leg && s.leg !== stops[i - 1]?.leg) addListItem('section-head', s.leg);
-    if (i > 0 && showLegs) addListItem('leg', ` ${noEmoji(s.transport) || 'Travel'} · ${km(stops[i - 1], s)}`, transportIcon(s.transport));
-    stopItem(s, i + 1);
+  if (tripFocus !== 'trip' && !legs.some((l) => l.name === tripFocus)) tripFocus = 'trip';
+  $('#trip-focus').innerHTML = [['trip', 'Whole trip'], ...legs.map((l, i) => [l.name, legs.length > 1 ? `Leg ${i + 1}` : l.title])]
+    .map(([v, label]) => `<button type="button" class="chip${tripFocus === v ? ' active' : ''}" data-focus="${escapeHTML(v)}">${escapeHTML(label)}</button>`).join('');
+  $('#trip-focus').querySelectorAll('.chip').forEach((c) => c.addEventListener('click', () => {
+    tripFocus = c.dataset.focus;
+    renderList();
+  }));
+  drawTripMap();
+
+  // ----- Legs -----
+  const legsEl = $('#trip-legs');
+  legsEl.innerHTML = '';
+  legs.forEach((l, i) => {
+    const now = l.start <= t && t < l.end;
+    const done = l.end <= t;
+    const lc = new Set(l.stops.map((x) => x.country.trim().toLowerCase())).size;
+    const sec = document.createElement('section');
+    const firstUpcoming = !legs.some((x) => x.start <= t && t < x.end) && legs.find((x) => x.end > t) === l;
+    const open = legOpen.get(l.name) ?? (now || firstUpcoming);
+    sec.className = `leg-block${now ? ' now' : ''}${done ? ' done' : ''}${open ? '' : ' shut'}`;
+    sec.innerHTML = `
+      <p class="eyebrow">${legs.length > 1 ? `Leg ${i + 1}` : 'Your trip'}${now ? ' · Now' : done ? ' · Done' : ''}</p>
+      <h3 class="leg-title serif">${escapeHTML(l.title)}</h3>
+      <p class="muted leg-meta">${shortRange(l.start, l.end)} · ${lc} ${lc === 1 ? 'country' : 'countries'} · ${plural(daysBetween(l.start, l.end), 'night')}</p>
+      <div class="leg-strip">${l.stops.slice(0, 4).map((x) => `<button type="button" class="strip-photo photo" data-id="${x.id}" aria-label="${escapeHTML(x.name)}"><img alt="" /></button>`).join('')}</div>
+      <ol class="city-list"></ol>
+      <button type="button" class="leg-toggle link">${open ? 'Hide cities' : `Show ${plural(l.stops.length, 'city').replace('citys', 'cities')}`}</button>`;
+    sec.querySelector('.leg-toggle').addEventListener('click', () => { legOpen.set(l.name, !open); renderList(); });
+    const ol = sec.querySelector('.city-list');
+    l.stops.forEach((x, j) => {
+      const prev = j ? l.stops[j - 1] : stops[stops.indexOf(x) - 1];
+      if (prev && j) ol.appendChild(hopRow(prev, x));
+      const st = stopStatus(x);
+      const li = document.createElement('li');
+      li.className = `city-card ${st}`;
+      li.dataset.id = x.id;
+      li.innerHTML = `<span class="thumb photo"><img alt="" /></span>
+        <span class="city-body"><span class="city-title">${escapeHTML(x.name)}</span>
+        <span class="muted">${escapeHTML(x.country)} · ${shortRange(x.arrive, x.depart)} · ${nightsText(x)}</span></span>
+        ${st === 'current' ? '<span class="now-pill">Now</span>' : x.status === 'tentative' ? '<span class="soft-pill">Tentative</span>' : ''}`;
+      li.addEventListener('click', () => showStop(x.id));
+      ol.appendChild(li);
+    });
+    // The hop into the next leg.
+    const nextLegFirst = legs[i + 1]?.stops[0];
+    if (nextLegFirst) ol.appendChild(hopRow(l.stops.at(-1), nextLegFirst));
+    legsEl.appendChild(sec);
+    sec.querySelectorAll('.strip-photo, .city-card').forEach((el) => {
+      const x = state.stops.find((y) => y.id === el.dataset.id);
+      Atlas.setPhoto(el.querySelector('img'), x, 330);
+    });
+    sec.querySelectorAll('.strip-photo').forEach((el) => el.addEventListener('click', () => showStop(el.dataset.id)));
   });
-  if (home && stops.length && showLegs) {
-    addListItem('leg', ` Plane · ${km(stops.at(-1), home)} · home to ${home.name}`, icon('plane'));
+
+  if (ideas.length) {
+    const sec = document.createElement('section');
+    sec.className = 'leg-block ideas';
+    sec.innerHTML = `<p class="eyebrow">Ideas · not scheduled yet</p><ol class="city-list"></ol>`;
+    ideas.forEach((x) => {
+      const li = document.createElement('li');
+      li.className = 'city-card idea';
+      li.dataset.id = x.id;
+      li.innerHTML = `<span class="city-body"><span class="city-title">${escapeHTML(x.name)}</span><span class="muted">${escapeHTML(x.country)} · no dates yet</span></span>`;
+      li.addEventListener('click', () => showStop(x.id));
+      sec.querySelector('ol').appendChild(li);
+    });
+    legsEl.appendChild(sec);
   }
 
-  const shownIdeas = ideas.filter((s) => filter === 'all' || s.continent === filter);
-  if (shownIdeas.length) {
-    addListItem('section-head', `Ideas — not scheduled yet (${shownIdeas.length})`);
-    shownIdeas.forEach((s) => stopItem(s, '?'));
-  }
+  renderDays();
+  $('#trip-legs').hidden = tripTab !== 'legs';
+  $('#trip-days').hidden = tripTab !== 'days';
+  $('#tab-legs').classList.toggle('active', tripTab === 'legs');
+  $('#tab-days').classList.toggle('active', tripTab === 'days');
+  $('#tab-legs').setAttribute('aria-selected', String(tripTab === 'legs'));
+  $('#tab-days').setAttribute('aria-selected', String(tripTab === 'days'));
 }
 
-document.querySelectorAll('#filters .chip').forEach((chip) =>
-  chip.addEventListener('click', () => {
-    document.querySelectorAll('#filters .chip').forEach((c) => c.classList.remove('active'));
-    chip.classList.add('active');
-    filter = chip.dataset.filter;
-    renderList();
-  })
-);
+// The travel between two cities: how, how far, and whether it's booked.
+function hopRow(a, b) {
+  const li = document.createElement('li');
+  const travel = bookingsForStop(b).find((x) => !['stay', 'activity'].includes(x.type));
+  const booked = !!travel || b.status === 'booked';
+  const mode = noEmoji(b.transport) || 'Travel';
+  const km = Math.round(haversine(a, b)).toLocaleString();
+  li.className = `hop ${booked ? 'booked' : 'open'}`;
+  li.innerHTML = `<span class="hop-icon">${transportGlyph(mode)}</span>
+    <span class="hop-text">${escapeHTML(mode)} · ${km} km</span>
+    <span class="hop-state">${booked ? 'Booked' : 'Not booked'}</span>`;
+  if (travel) { li.classList.add('clickable'); li.addEventListener('click', () => showBooking(travel.id)); }
+  return li;
+}
+
+// Day by day: every day of the trip as a row, grouped by month and week.
+function renderDays() {
+  const el = $('#trip-days');
+  const stops = sortedStops();
+  if (!stops.length) { el.innerHTML = ''; return; }
+  const t = toISO(today());
+  const nights = nightMap();
+  const rows = [];
+  let lastGroup = '';
+  const first = state.trip.start < stops[0].arrive ? state.trip.start : stops[0].arrive;
+  const last = stops.at(-1).depart > state.trip.end ? stops.at(-1).depart : state.trip.end;
+  for (let d = parseDate(first); toISO(d) <= last; d = addDays(d, 1)) {
+    const day = toISO(d);
+    const sleep = nights.get(day);
+    const arriving = stops.find((x) => x.arrive === day);
+    const leaving = stops.find((x) => x.depart === day);
+    if (!sleep && !arriving && !leaving) continue;
+    const group = `Week of ${fmtDate(toISO(addDays(d, -d.getDay())))}`;
+    if (group !== lastGroup) { rows.push(`<li class="day-group">${group}</li>`); lastGroup = group; }
+    let title; let sub = '';
+    if (arriving && leaving && arriving !== leaving) {
+      const travel = bookingsForStop(arriving).find((x) => !['stay', 'activity'].includes(x.type));
+      const booked = !!travel || arriving.status === 'booked';
+      title = `${noEmoji(arriving.transport) || 'Travel'} to ${escapeHTML(arriving.name)}`;
+      sub = `${travel ? `${escapeHTML(travel.title)} · ` : ''}<span class="${booked ? 'st booked' : 'st open'}">${booked ? 'Booked' : 'Not booked'}</span>`;
+    } else {
+      const s = sleep || arriving || leaving;
+      title = escapeHTML(s.name);
+      const n = daysBetween(s.arrive, day) + 1;
+      const total = Math.max(1, daysBetween(s.arrive, s.depart));
+      sub = leaving && !sleep ? 'Heading home' : `Day ${n} of ${total}`;
+    }
+    const id = (sleep || arriving || leaving).id;
+    rows.push(`<li class="day-row${day === t ? ' today' : ''}${day < t ? ' past' : ''}" data-id="${id}" data-day="${day}">
+      <span class="dow">${d.toLocaleDateString(undefined, { weekday: 'short' })}<b>${d.getDate()}</b></span>
+      <span class="day-body"><span class="day-title">${title}</span><span class="muted">${sub}</span></span>
+      ${day === t ? '<span class="now-pill">Today</span>' : ''}</li>`);
+  }
+  el.innerHTML = `<ol class="day-list">${rows.join('')}</ol>`;
+  el.querySelectorAll('.day-row').forEach((r) => r.addEventListener('click', () => showStop(r.dataset.id)));
+}
+
+$('#tab-legs').addEventListener('click', () => { tripTab = 'legs'; renderList(); });
+$('#tab-days').addEventListener('click', () => {
+  tripTab = 'days';
+  renderList();
+  $('#trip-days .today')?.scrollIntoView({ block: 'center' });
+});
+
+function drawTripMap() {
+  if ($('#view-trip').hidden || streetMap) return;
+  Atlas.draw($('#trip-atlas'), { focus: tripFocus, onCity: showStop });
+}
+let tripMapW = 0;
+new ResizeObserver(([e]) => {
+  const w = Math.round(e.contentRect.width);
+  if (w && w !== tripMapW) { tripMapW = w; drawTripMap(); }
+}).observe($('#trip-atlas'));
+
+// The street map: the old zoomable map, for looking closely or tapping to add a stop.
+function setStreetMap(on, focusStop) {
+  streetMap = on;
+  $('#map').hidden = !on;
+  $('#trip-atlas').hidden = on;
+  $('#trip-focus').hidden = on;
+  $('#btn-street').textContent = on ? 'Atlas' : 'Street map';
+  if (on) {
+    requestAnimationFrame(() => {
+      map.invalidateSize();
+      if (focusStop) { userMovedMap = true; map.setView([focusStop.lat, focusStop.lng], 11); }
+      else fitToTrip();
+    });
+  } else drawTripMap();
+}
+$('#btn-street').addEventListener('click', () => setStreetMap(!streetMap));
 
 function render(fit = false) {
   renderHeader();
-  renderNextUp();
-  renderStats();
   renderList();
   renderBookings();
   renderTodos();
@@ -745,31 +850,6 @@ function autoStopId(type, start, end) {
   const match = (transport && stops.find((s) => s.arrive === day)) ||
     stops.find((s) => s.arrive <= day && day < s.depart);
   return match?.id ?? '';
-}
-
-function renderNextUp() {
-  const now = nowLocal();
-  const list = sortedBookings();
-  const staying = list.find((b) => b.type === 'stay' && b.start <= now && now < (b.end || b.start));
-  const next = list.find((b) => b.start > now);
-  const card = (label, b, when) => `
-    <button type="button" class="next-card" data-booking="${b.id}">
-      <span class="next-label">${label}</span>
-      <span class="next-title">${bookingIcon(b)} ${escapeHTML(b.title)}</span>
-      <span class="muted">${when}${b.confirmation ? ` · Conf. <span class="conf">${escapeHTML(b.confirmation)}</span>` : ''}</span>
-    </button>`;
-  const parts = [];
-  if (staying) parts.push(card('Staying at', staying, `until ${fmtDateTime(staying.end)}`));
-  if (next) {
-    const days = daysBetween(toISO(today()), next.start.slice(0, 10));
-    const soon = days <= 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`;
-    parts.push(card('Next up', next, `${fmtDateTime(next.start)} · ${soon}`));
-  }
-  const el = $('#next-up');
-  el.innerHTML = parts.join('');
-  el.hidden = !parts.length;
-  el.querySelectorAll('.next-card').forEach((c) =>
-    c.addEventListener('click', () => showBooking(c.dataset.booking)));
 }
 
 function bookingItem(b) {
@@ -830,22 +910,27 @@ function renderBookings() {
 
 // ---------- views: Home · Trip · Bookings · To-dos · Profile ----------
 
-const VIEWS = ['home', 'trip', 'discover', 'bookings', 'budget', 'todos', 'profile', 'planner'];
+const VIEWS = ['home', 'trip', 'discover', 'scrapbook', 'bookings', 'budget', 'todos', 'profile', 'planner'];
 const PRIVATE_VIEWS = ['discover', 'budget', 'todos', 'profile', 'planner']; // not shown on the family link
 
 function showView(name) {
   if (!VIEWS.includes(name) || (readOnly && PRIVATE_VIEWS.includes(name))) name = 'home';
   VIEWS.forEach((v) => { $(`#view-${v}`).hidden = v !== name; });
+  // Bookings, Profile and the planner live in the You menu; the planner sits under Trip.
   const navName = name === 'planner' ? 'trip' : name;
   document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === navName));
   window.scrollTo({ top: 0 });
   if (name === 'discover') openDiscover();
   if (name === 'budget') refreshRates();
   if (name === 'planner') renderPlanner();
+  if (name === 'scrapbook' && typeof renderScrapbook === 'function') renderScrapbook();
+  if (name === 'home') drawHomeMap();
+  if (name === 'trip') drawTripMap();
 }
 // The URL hash remembers the tab (#trip, #todos, …) so back/forward and refresh work.
 function goTo(name) {
-  const target = shareKeyFromUrl ? `v=${name}&k=${shareKeyFromUrl}` : name;
+  const keys = [shareKeyFromUrl && `k=${shareKeyFromUrl}`, scrapKeyFromUrl && `s=${scrapKeyFromUrl}`].filter(Boolean);
+  const target = keys.length ? [`v=${name}`, ...keys].join('&') : name;
   if (location.hash === `#${target}`) showView(name);
   else location.hash = target;
 }
@@ -870,19 +955,52 @@ function showBooking(id) {
   setTimeout(() => el.classList.remove('flash'), 1500);
 }
 
+// The city popup: photo, dates, how you get there, and what to do next.
+const cityDialog = $('#city-dialog');
+let cityId = null;
 function showStop(id) {
   const s = state.stops.find((x) => x.id === id);
   if (!s) return;
-  goTo('trip');
-  userMovedMap = true;
-  // Wait a frame so the map has its size after the Trip tab appears.
-  requestAnimationFrame(() => {
-    map.invalidateSize();
-    map.setView([s.lat, s.lng], isIdea(s) ? 5 : 8);
-    markersById[s.id]?.openPopup();
-    highlight(s.id);
-  });
+  cityId = id;
+  const st = isIdea(s) ? 'idea' : stopStatus(s);
+  const n = sortedStops().indexOf(s);
+  $('#city-eyebrow').textContent = [s.leg?.split('·')[0].trim(), st === 'current' ? 'Now' : st === 'past' ? 'Been' : st === 'idea' ? 'Idea' : ''].filter(Boolean).join(' · ');
+  $('#city-name').textContent = s.name;
+  $('#city-when').textContent = isIdea(s) ? `${s.country} · no dates yet` : `${s.country} · ${shortRange(s.arrive, s.depart)} · ${nightsText(s)}`;
+  const prev = n > 0 ? sortedStops()[n - 1] : null;
+  const travel = bookingsForStop(s).find((x) => !['stay', 'activity'].includes(x.type));
+  const stay = bookingsForStop(s).find((x) => x.type === 'stay');
+  const facts = [];
+  if (prev) facts.push(`<div><span class="k">Getting there</span><span>${escapeHTML(noEmoji(s.transport) || 'Travel')} from ${escapeHTML(prev.name)} · ${travel || s.status === 'booked' ? '<span class="st booked">Booked</span>' : '<span class="st open">Not booked</span>'}</span></div>`);
+  if (!readOnly) facts.push(`<div><span class="k">Stay</span><span>${stay ? escapeHTML(stay.title) : '<span class="st open">Not booked</span>'}</span></div>`);
+  const saved = wishlistFor(s.id).length;
+  if (saved && !readOnly) facts.push(`<div><span class="k">Saved</span><span>${plural(saved, 'place')} to see</span></div>`);
+  $('#city-facts').innerHTML = facts.join('');
+  $('#city-notes').textContent = s.notes || '';
+  $('#city-notes').hidden = !s.notes;
+  $('#city-discover').hidden = readOnly;
+  Atlas.setPhoto(cityDialog.querySelector('.city-photo img'), s, 960);
+  if (!cityDialog.open) cityDialog.showModal();
+  if (!$('#view-trip').hidden) highlight(s.id);
 }
+$('#city-close').addEventListener('click', () => cityDialog.close());
+cityDialog.addEventListener('click', (e) => { if (e.target === cityDialog) cityDialog.close(); });
+$('#city-edit').addEventListener('click', () => {
+  const s = state.stops.find((x) => x.id === cityId);
+  cityDialog.close();
+  if (s) openStopDialog(s);
+});
+$('#city-street').addEventListener('click', () => {
+  const s = state.stops.find((x) => x.id === cityId);
+  cityDialog.close();
+  goTo('trip');
+  setStreetMap(true, s);
+});
+$('#city-discover').addEventListener('click', () => {
+  cityDialog.close();
+  if (typeof openDiscoverFor === 'function') openDiscoverFor(cityId);
+  else goTo('discover');
+});
 
 // ---------- to-dos: reminders built from the trip, plus your own ----------
 
@@ -928,12 +1046,30 @@ function autoTodos() {
   if (t < state.trip.start) {
     [
       ['passport', 'Check your passport is valid for 6+ months after you get home', 90],
+      ['vaccines', 'Check which vaccines you need (CDC travel pages)', 60],
       ['insurance', 'Get travel insurance', 30],
       ['phone', 'Sort out an international phone plan or eSIM', 14],
       ['bank', "Tell your bank and card companies you'll be abroad", 7],
       ['docs', 'Save copies of your passport and bookings where you can reach them offline', 7],
     ].forEach(([key, text, days]) => add(`pre:${key}`, text, daysBefore(state.trip.start, days)));
   }
+
+  // Per country: entry rules (one for the whole Schengen area), a local SIM, cash.
+  const seenCountry = new Set();
+  let lastCurrency = 'USD';
+  stops.forEach((s) => {
+    const code = countryCodeOf(s) || s.country;
+    const cur = currencyFor(s);
+    const newCountry = !seenCountry.has(code);
+    seenCountry.add(code);
+    if (s.arrive >= t && newCountry) {
+      add(`sim:${code}`, `Get a local SIM or eSIM for ${s.country}`, s.arrive, { stopId: s.id, short: 'Get a local SIM or eSIM' });
+    }
+    if (s.arrive >= t && cur !== 'USD' && cur !== lastCurrency) {
+      add(`cash:${cur}:${s.id}`, `Get some ${cur} for ${s.country}`, daysBefore(s.arrive, 1), { stopId: s.id, short: `Get some ${cur}`, hint: 'An ATM on arrival usually beats exchange desks' });
+    }
+    lastCurrency = cur;
+  });
 
   // Entry rules: one reminder for the Schengen area, one per other country.
   const seen = new Set();
@@ -944,11 +1080,11 @@ function autoTodos() {
     seen.add(key);
     if (key === 'schengen') {
       add('entry:schengen', 'Check Schengen entry rules (passport, 90-day limit, ETIAS)', daysBefore(s.arrive, 45), {
-        hint: 'Covers most of your Europe stops. Official info: travel-europe.europa.eu',
+        hint: 'Official info: travel-europe.europa.eu', stopId: s.id, short: 'Check Schengen entry rules',
       });
     } else {
       add(`entry:${key}`, `Check entry & visa rules for ${s.country}`, daysBefore(s.arrive, 45), {
-        hint: 'Look up the official government site: visa or e-visa, passport validity, arrival forms.',
+        hint: 'Visa or e-visa, passport validity, arrival forms', short: `Check entry & visa rules for ${s.country}`,
         stopId: s.id,
       });
     }
@@ -962,7 +1098,7 @@ function autoTodos() {
     if (!hasTransport && from) {
       const how = noEmoji(s.transport).toLowerCase() || 'travel';
       add(`transport:${s.id}`, `Book ${how} to ${s.name}`, daysBefore(s.arrive, 30), {
-        hint: `From ${from} · ${fmtDate(s.arrive)}`, stopId: s.id,
+        hint: `From ${from} · ${fmtDate(s.arrive)}`, stopId: s.id, short: `Book your ${how === 'plane' ? 'flight' : how} from ${from}`,
       });
     }
     const nights = daysBetween(s.arrive, s.depart);
@@ -970,9 +1106,14 @@ function autoTodos() {
       (b.stopId === s.id || (dayOf(b.start) <= s.arrive && s.arrive < dayOf(b.end || b.start))));
     if (nights > 0 && !hasStay) {
       add(`stay:${s.id}`, `Book a place to stay in ${s.name}`, daysBefore(s.arrive, 30), {
-        hint: `${fmtDate(s.arrive)} – ${fmtDate(s.depart)} · ${nights} night${nights === 1 ? '' : 's'}`, stopId: s.id,
+        hint: `${nights} night${nights === 1 ? '' : 's'}`, stopId: s.id, short: 'Book a stay',
       });
     }
+  });
+
+  // Leaving each stop: pack and check out.
+  stops.filter((s) => s.depart >= t && daysBetween(s.arrive, s.depart) > 0).forEach((s) => {
+    add(`checkout:${s.id}`, `Pack and check out of ${s.name}`, s.depart, { stopId: s.id, short: 'Pack and check out' });
   });
 
   // Getting home.
@@ -980,7 +1121,7 @@ function autoTodos() {
   if (home && last && last.depart >= t &&
       !bookings.some((b) => isTransport(b) && dayOf(b.start) >= last.depart)) {
     add('home', `Book your flight home to ${home.name}`, daysBefore(last.depart, 60), {
-      hint: `From ${last.name} · ${fmtDate(last.depart)}`,
+      hint: `From ${last.name} · ${fmtDate(last.depart)}`, stopId: last.id,
     });
   }
 
@@ -988,24 +1129,29 @@ function autoTodos() {
   bookings.filter((b) => dayOf(b.start) >= t).forEach((b) => {
     if (b.type === 'flight') {
       add(`checkin:${b.id}`, `Check in online: ${b.title}`, daysBefore(dayOf(b.start), 1), {
-        hint: 'Online check-in usually opens 24 hours before departure.', bookingId: b.id,
+        hint: 'Online check-in usually opens 24 hours before departure.', bookingId: b.id, stopId: b.stopId,
       });
     }
     const missing = [b.type === 'stay' && !b.address && 'address', !b.confirmation && 'confirmation code'].filter(Boolean);
     if (missing.length) {
-      add(`details:${b.id}`, `Add the ${missing.join(' and ')} for ${b.title}`, daysBefore(dayOf(b.start), 14), { bookingId: b.id });
+      add(`details:${b.id}`, `Add the ${missing.join(' and ')} for ${b.title}`, daysBefore(dayOf(b.start), 14), { bookingId: b.id, stopId: b.stopId });
     }
   });
 
   return list;
 }
 
+// Every to-do, suggested and your own. "Not needed" ones are left out here;
+// notNeededTodos() lists them (they still count toward progress).
 function allTodos() {
   const marks = state.todoState;
   const auto = autoTodos()
     .filter((x) => marks[x.id] !== 'dismissed')
     .map((x) => ({ ...x, done: marks[x.id] === 'done' }));
-  return [...auto, ...state.todos];
+  return [...auto, ...state.todos.filter((x) => !x.notNeeded)];
+}
+function notNeededTodos() {
+  return [...autoTodos().filter((x) => state.todoState[x.id] === 'dismissed'), ...state.todos.filter((x) => x.notNeeded)];
 }
 const byDue = (a, b) => (a.due || '9999').localeCompare(b.due || '9999');
 const openTodos = () => allTodos().filter((x) => !x.done).sort(byDue);
@@ -1019,26 +1165,58 @@ function dueInfo(due) {
   return { text: `Due ${fmtDate(due)}`, cls: '' };
 }
 
-function todoItem(x, { compact = false } = {}) {
+// One to-do row: a round check, the text (a green spark if Open Atlas
+// suggested it), and when it's due. Swipe left (or use the ⋯) for Done or Not needed.
+function todoItem(x, { compact = false, grouped = false } = {}) {
+  const text = grouped && x.short ? x.short : x.text;
   const due = dueInfo(x.due);
   const li = document.createElement('li');
   li.className = `task ${x.done ? 'done' : due.cls}`;
+  const when = !x.due ? '' : due.cls === 'overdue' ? 'Overdue'
+    : daysBetween(toISO(today()), x.due) <= 6 && daysBetween(toISO(today()), x.due) >= 0
+      ? (x.due === toISO(today()) ? 'Today' : parseDate(x.due).toLocaleDateString(undefined, { weekday: 'short' }))
+      : fmtDate(x.due);
   li.innerHTML = `
-    <input type="checkbox" ${x.done ? 'checked' : ''} aria-label="Done" ${readOnly ? 'disabled' : ''} />
+    <button type="button" class="check" role="checkbox" aria-checked="${x.done}" aria-label="Done" ${readOnly ? 'disabled' : ''}></button>
     <div class="task-body">
-      <div class="task-text">${escapeHTML(x.text)}</div>
-      <div class="task-meta">${[due.text, !compact && x.hint && escapeHTML(x.hint), x.auto && !compact && 'Suggested']
-        .filter(Boolean).join(' · ')}</div>
+      <div class="task-text">${escapeHTML(text)}${x.auto ? '<span class="spark" title="Suggested by Open Atlas">+</span>' : ''}</div>
+      ${!compact && x.hint ? `<div class="task-meta">${escapeHTML(x.hint)}</div>` : ''}
     </div>
-    ${compact || readOnly ? '' : `<button type="button" class="task-x" title="${x.auto ? 'Dismiss' : 'Delete'}">×</button>`}`;
-  li.querySelector('input').addEventListener('change', (e) => setTodoDone(x, e.target.checked));
-  li.querySelector('.task-x')?.addEventListener('click', () => removeTodo(x));
+    <span class="task-when ${due.cls}">${when}</span>
+    ${compact || readOnly ? '' : `<button type="button" class="task-more" aria-label="More">⋯</button>
+    <div class="task-actions">
+      <button type="button" class="act-done">${x.done ? 'Not done' : 'Done'}</button>
+      <button type="button" class="act-skip">${x.auto ? 'Not needed' : 'Delete'}</button>
+    </div>`}`;
+  li.querySelector('.check').addEventListener('click', (e) => { e.stopPropagation(); setTodoDone(x, !x.done); });
+  li.querySelector('.act-done')?.addEventListener('click', () => setTodoDone(x, !x.done));
+  li.querySelector('.act-skip')?.addEventListener('click', () => removeTodo(x));
+  li.querySelector('.task-more')?.addEventListener('click', (e) => { e.stopPropagation(); li.classList.toggle('reveal'); });
   li.querySelector('.task-body').addEventListener('click', () => {
+    if (li.classList.contains('reveal')) { li.classList.remove('reveal'); return; }
     if (x.bookingId) showBooking(x.bookingId);
     else if (x.stopId) showStop(x.stopId);
   });
   if (x.bookingId || x.stopId) li.querySelector('.task-body').classList.add('clickable');
+  if (!compact && !readOnly) addSwipe(li);
   return li;
+}
+
+// Swipe a row left to show Done / Not needed; swipe right to hide them.
+function addSwipe(li) {
+  let x0 = null; let y0 = 0;
+  li.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+  li.addEventListener('touchend', (e) => {
+    if (x0 == null) return;
+    const dx = e.changedTouches[0].clientX - x0;
+    const dy = Math.abs(e.changedTouches[0].clientY - y0);
+    x0 = null;
+    if (dy > 30) return;
+    if (dx < -50) {
+      document.querySelectorAll('.task.reveal').forEach((r) => r !== li && r.classList.remove('reveal'));
+      li.classList.add('reveal');
+    } else if (dx > 50) li.classList.remove('reveal');
+  });
 }
 
 function setTodoDone(x, done) {
@@ -1052,55 +1230,146 @@ function setTodoDone(x, done) {
   render();
 }
 
+// Suggested: mark Not needed (it still counts as handled). Your own: delete.
 function removeTodo(x) {
   if (x.auto) state.todoState[x.id] = 'dismissed';
   else state.todos = state.todos.filter((t) => t.id !== x.id);
   save();
   render();
 }
+function restoreTodo(x) {
+  if (x.auto) delete state.todoState[x.id];
+  save();
+  render();
+}
 
+// + Add: text, an optional city and an optional date.
+const todoDialog = $('#todo-dialog');
+$('#btn-todo-add').addEventListener('click', () => {
+  const t = toISO(today());
+  const stops = sortedStops();
+  const here = stops.find((s) => stopStatus(s) === 'current');
+  $('#todo-form').elements.stop.innerHTML = '<option value="">No city (anytime)</option>' + stops
+    .filter((s) => s.depart >= t)
+    .map((s) => `<option value="${s.id}"${s === here ? ' selected' : ''}>${escapeHTML(s.name)} · ${fmtDate(s.arrive)}</option>`).join('');
+  todoDialog.showModal();
+  $('#todo-form').elements.text.focus();
+});
+$('#todo-cancel').addEventListener('click', () => todoDialog.close());
 $('#todo-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const f = e.target.elements;
   const text = f.text.value.trim();
   if (!text) return;
-  state.todos.push({ id: uid(), text, due: f.due.value, done: false });
+  state.todos.push({ id: uid(), text, due: f.due.value, stopId: f.stop.value || undefined, done: false });
   e.target.reset();
+  todoDialog.close();
   save();
   render();
 });
 
+const openTodoGroups = new Set(); // groups whose done items are unfolded
+let showLaterTodos = false;
+
 function renderTodos() {
-  const open = openTodos();
-  const done = allTodos().filter((x) => x.done);
-  const list = $('#todo-list');
-  list.innerHTML = '';
-  // Group under "Overdue", then one heading per month, so it reads like a calendar.
   const t = toISO(today());
-  const groupOf = (x) => !x.due ? 'No date'
-    : x.due < t ? 'Overdue'
-      : parseDate(x.due).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-  let current = null;
-  open.forEach((x) => {
-    const group = groupOf(x);
-    if (group !== current) {
-      current = group;
-      const count = open.filter((y) => groupOf(y) === group).length;
-      const head = document.createElement('li');
-      head.className = `section-head${group === 'Overdue' ? ' overdue' : ''}`;
-      head.textContent = `${group} · ${count}`;
-      list.appendChild(head);
-    }
-    list.appendChild(todoItem(x));
+  const all = allTodos();
+  const skipped = notNeededTodos();
+  const open = all.filter((x) => !x.done);
+  const done = all.filter((x) => x.done);
+  const total = all.length + skipped.length;
+  const pct = total ? Math.round(((done.length + skipped.length) / total) * 100) : 100;
+
+  // Header: ring and counts.
+  $('#todo-ring').innerHTML = `${ring(pct / 100)}<span>${pct}%</span>`;
+  $('#todo-stats').textContent = `${open.length} left · ${done.length} done · ${skipped.length} not needed`;
+
+  // Group: before the trip, then each city in trip order, then anytime.
+  const stops = sortedStops();
+  const groups = [];
+  const groupFor = (x) => (x.id.startsWith?.('auto:pre:') ? 'pre' : x.stopId && stops.some((s) => s.id === x.stopId) ? x.stopId : 'any');
+  const keys = ['pre', ...stops.map((s) => s.id), 'any'];
+  keys.forEach((k) => {
+    const items = all.filter((x) => groupFor(x) === k);
+    const nn = skipped.filter((x) => groupFor(x) === k);
+    if (!items.length && !nn.length) return;
+    const s = stops.find((y) => y.id === k);
+    // Past cities only show while they still have open items.
+    if (s && s.depart < t && !items.some((x) => !x.done)) return;
+    groups.push({ key: k, stop: s, items, nn });
   });
-  $('#todos-empty').hidden = open.length > 0;
-  $('#done-section').hidden = !done.length;
-  $('#done-summary').textContent = `Done (${done.length})`;
-  $('#done-list').innerHTML = '';
-  done.forEach((x) => $('#done-list').appendChild(todoItem(x)));
+
+  // Show what's close: everything up to and including the next three cities;
+  // the rest waits under "Later".
+  const firstFuture = groups.findIndex((g) => g.stop && g.stop.arrive > t);
+  const cut = firstFuture < 0 ? groups.length : firstFuture + 3;
+  const shown = showLaterTodos ? groups : groups.filter((g, i) => i < cut || g.key === 'any');
+  const hiddenGroups = groups.length - shown.length;
+  const el = $('#todo-route');
+  el.innerHTML = '';
+  shown.forEach((g) => {
+    const openItems = g.items.filter((x) => !x.done).sort(byDue);
+    const doneItems = g.items.filter((x) => x.done);
+    const all2 = g.items.length + g.nn.length;
+    const handled = doneItems.length + g.nn.length;
+    const st = g.stop ? stopStatus(g.stop) : '';
+    const sec = document.createElement('section');
+    sec.className = `todo-group${st === 'current' ? ' now' : ''}`;
+    sec.dataset.key = g.key;
+    const title = g.key === 'pre' ? 'Before the trip' : g.key === 'any' ? 'Anytime' : escapeHTML(g.stop.name);
+    const sub = g.key === 'pre' ? `Before ${fmtDate(state.trip.start)}` : g.key === 'any' ? 'Your own, no city'
+      : st === 'current' ? `Now · until ${fmtDate(g.stop.depart)}`
+        : `${parseDate(g.stop.arrive).toLocaleDateString(undefined, { weekday: 'short' })} · ${shortRange(g.stop.arrive, g.stop.depart)}`;
+    sec.innerHTML = `
+      <span class="route-dot"></span>
+      <div class="todo-city">
+        ${g.stop ? '<span class="thumb photo"><img alt="" /></span>' : `<span class="thumb icon-thumb">${icon(g.key === 'pre' ? 'plane' : 'pin')}</span>`}
+        <div class="todo-city-text"><h3 class="serif">${title}</h3><span class="muted">${sub}</span></div>
+        <span class="mini-bar" title="${handled} of ${all2} handled"><span style="width:${all2 ? (handled / all2) * 100 : 0}%"></span></span>
+      </div>
+      <div class="todo-card">
+        <ul class="task-list"></ul>
+        ${handled ? `<button type="button" class="fold">${[doneItems.length && `${doneItems.length} done`, g.nn.length && `${g.nn.length} not needed`].filter(Boolean).join(' · ')}</button>
+        <ul class="task-list folded" hidden></ul>` : ''}
+      </div>`;
+    const ul = sec.querySelector('.task-list');
+    openItems.forEach((x) => ul.appendChild(todoItem(x, { grouped: true })));
+    if (!openItems.length) ul.innerHTML = '<li class="all-set">All set here.</li>';
+    const folded = sec.querySelector('.folded');
+    if (folded) {
+      doneItems.forEach((x) => folded.appendChild(todoItem(x, { grouped: true })));
+      g.nn.forEach((x) => {
+        const li = document.createElement('li');
+        li.className = 'task skipped';
+        li.innerHTML = `<span class="check skip" aria-hidden="true"></span><div class="task-body"><div class="task-text">${escapeHTML(x.short || x.text)}</div></div><button type="button" class="link">Bring back</button>`;
+        li.querySelector('button').addEventListener('click', () => restoreTodo(x));
+        folded.appendChild(li);
+      });
+      folded.hidden = !openTodoGroups.has(g.key);
+      sec.querySelector('.fold').classList.toggle('open', !folded.hidden);
+      sec.querySelector('.fold').addEventListener('click', () => {
+        if (openTodoGroups.has(g.key)) openTodoGroups.delete(g.key); else openTodoGroups.add(g.key);
+        renderTodos();
+      });
+    }
+    if (g.stop) Atlas.setPhoto(sec.querySelector('.thumb img'), g.stop, 330);
+    el.appendChild(sec);
+  });
+  if (hiddenGroups) {
+    const later = groups.filter((g) => !shown.includes(g));
+    const n = later.reduce((k, g) => k + g.items.filter((x) => !x.done).length, 0);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'later-btn';
+    btn.innerHTML = `<span class="route-dot"></span>Later · ${plural(later.length, 'city').replace('citys', 'cities')} · ${n} to do <span class="muted">Show</span>`;
+    btn.addEventListener('click', () => { showLaterTodos = true; renderTodos(); });
+    const anyIdx = [...el.children].findIndex((c) => c.dataset.key === 'any');
+    el.insertBefore(btn, anyIdx >= 0 ? el.children[anyIdx] : null);
+  }
+  $('#todos-empty').hidden = groups.length > 0;
 
   // Badge on the tab: things overdue or due within two weeks.
-  const urgent = open.filter((x) => x.due && daysBetween(toISO(today()), x.due) <= 14).length;
+  const urgent = open.filter((x) => x.due && daysBetween(t, x.due) <= 14).length;
   $('#todo-count').textContent = urgent;
   $('#todo-count').hidden = !urgent || readOnly;
 
@@ -1108,11 +1377,11 @@ function renderTodos() {
   const card = $('#schengen-card');
   card.hidden = !sch;
   if (sch) {
-    const pct = Math.min(100, (sch.max / 90) * 100);
+    const pct2 = Math.min(100, (sch.max / 90) * 100);
     const level = sch.max > 90 ? 'over' : sch.max > 80 ? 'close' : 'ok';
     card.innerHTML = `
       <div class="card-head"><h2>Schengen 90-day limit</h2><span class="pill ${level}">${sch.max} / 90 days</span></div>
-      <div class="meter ${level}"><div style="width:${pct}%"></div></div>
+      <div class="meter ${level}"><div style="width:${pct2}%"></div></div>
       <p class="muted">${sch.max > 90
         ? `Your plan has you in the Schengen area for ${sch.max} days in one 180-day window. US passport holders can stay 90. Shorten some Schengen stops or move them outside the area.`
         : `Your busiest 180-day window (ending ${fmtDate(sch.worstEnd)}) has ${sch.max} Schengen days, so you're within the 90-day limit for US passport holders.`}
@@ -1121,47 +1390,180 @@ function renderTodos() {
 }
 
 // ---------- Home ----------
+//
+// One screen that follows the trip:
+// - Before (until the first day): a countdown, the prep list, the first stops.
+// - During: a photo card for the leg you're on (weather in °F, a bar of the
+//   legs, three counts), the route map, then Next, To-Do and So far.
+// - After: the same card says the trip is complete (the memory book comes later).
 
-function renderHome() {
-  const attention = $('#attention-list');
-  attention.innerHTML = '';
-  const open = openTodos();
-  open.slice(0, 5).forEach((x) => attention.appendChild(todoItem(x, { compact: true })));
-  if (!open.length) attention.innerHTML = '<li class="empty">Nothing needs attention right now.</li>';
-  else if (open.length > 5) {
-    const more = document.createElement('li');
-    more.innerHTML = `<button class="link" data-goto="todos">+ ${open.length - 5} more</button>`;
-    attention.appendChild(more);
-  }
-
-  const t = toISO(today());
-  const upcoming = sortedStops().filter((s) => s.depart > t).slice(0, 4);
-  const list = $('#upcoming-list');
-  list.innerHTML = upcoming.length ? '' : '<li class="empty">No upcoming stops.</li>';
-  upcoming.forEach((s) => {
-    const n = sortedStops().indexOf(s) + 1;
-    const status = stopStatus(s);
-    const li = document.createElement('li');
-    li.className = `upcoming ${s.continent}`;
-    li.innerHTML = `
-      <span class="num">${n}</span>
-      <span class="up-body">
-        <span class="up-title">${flagFor(s)}${escapeHTML(s.name)}${status === 'current' ? '<span class="badge">Now</span>' : ''}</span>
-        <span class="muted">${fmtDate(s.arrive)} → ${fmtDate(s.depart)} · ${daysBetween(s.arrive, s.depart)} nights${s.status === 'booked' ? ' · Booked' : ''}${wishlistFor(s.id).length ? ` · ★ ${wishlistFor(s.id).length} saved` : ''}</span>
-      </span>
-      <span class="up-when muted">${status === 'current' ? '' : `in ${daysBetween(t, s.arrive)}d`}</span>`;
-    li.addEventListener('click', () => showStop(s.id));
-    list.appendChild(li);
+// The trip's legs in order: [{ name, title, stops, start, end }].
+function tripLegs() {
+  const legs = [];
+  sortedStops().forEach((s) => {
+    const name = s.leg || 'Trip';
+    let leg = legs.find((l) => l.name === name);
+    if (!leg) legs.push(leg = { name, stops: [] });
+    leg.stops.push(s);
   });
-
-  $('#quiz-banner').hidden = readOnly || profileAnswered() > 0;
-  renderGauges();
-  renderMonthChart();
-  renderCountryBars();
-  renderCalendar();
+  legs.forEach((l) => {
+    l.title = l.name.includes('·') ? l.name.split('·').slice(1).join('·').trim() : l.name;
+    l.start = l.stops[0].arrive;
+    l.end = l.stops.at(-1).depart;
+  });
+  return legs;
 }
 
-// ---------- Home dashboard: ring gauges, charts and calendar ----------
+function homePhase() {
+  const t = toISO(today());
+  if (t < state.trip.start) return 'before';
+  if (t > state.trip.end) return 'after';
+  return 'during';
+}
+
+function renderHome() {
+  const t = toISO(today());
+  const stops = sortedStops();
+  const legs = tripLegs();
+  const phase = homePhase();
+  const { start, end } = state.trip;
+  const total = Math.max(1, daysBetween(start, end));
+  const day = Math.min(total, daysBetween(start, t) + 1);
+  const current = stops.find((s) => stopStatus(s) === 'current');
+  const next = stops.find((s) => s.arrive > t);
+  const focus = current || next || stops[0];
+  const legIdx = Math.max(0, legs.findIndex((l) => l.name === focus?.leg));
+  const leg = legs[legIdx];
+
+  // ----- hero card -----
+  const eyebrow = $('#hero-eyebrow');
+  const title = $('#trip-name');
+  const sub = $('#trip-dates');
+  if (phase === 'before') {
+    const left = daysBetween(t, start);
+    eyebrow.textContent = `Starts ${fmtDate(start)}${stops[0] ? ` in ${stops[0].name}` : ''}`;
+    title.textContent = state.trip.name;
+    sub.innerHTML = `<span class="cd"><b>${left}</b> ${left === 1 ? 'day' : 'days'} to go</span>`;
+  } else if (phase === 'after') {
+    eyebrow.textContent = 'Trip complete';
+    title.textContent = state.trip.name;
+    sub.textContent = `${fmtDate(start)} – ${fmtDate(end)} · ${total} days`;
+  } else {
+    eyebrow.textContent = legs.length > 1 ? `Leg ${legIdx + 1} of ${legs.length} · Day ${day} of ${total}` : `Day ${day} of ${total}`;
+    title.textContent = leg?.title || state.trip.name;
+    if (current) {
+      const nightsLeft = Math.max(0, daysBetween(t, current.depart));
+      sub.textContent = `Now in ${current.name} · ${nightsLeft === 0 ? 'leaving today' : `${plural(nightsLeft, 'night')} left`}`;
+    } else sub.textContent = next ? `On the way to ${next.name}` : '';
+  }
+
+  // Photo: the city you're in, else the next one.
+  const photoStop = phase === 'before' ? stops[0] : focus;
+  const img = $('#home-photo');
+  if (photoStop) Atlas.setPhoto(img, photoStop, 1280);
+
+  // Weather line (°F), for where you are now.
+  const wx = $('#home-weather');
+  wx.hidden = true;
+  const wxStop = phase === 'during' ? (current || next) : null;
+  if (wxStop) {
+    Atlas.weather(wxStop).then((w) => {
+      if (!w) return;
+      const time = w.offset != null ? ` · ${localTime(w.offset)}` : '';
+      wx.innerHTML = `<span class="dot"></span>${escapeHTML(wxStop.name)} · ${w.temp}°F · ${escapeHTML(w.text)}${time}`;
+      wx.hidden = false;
+    });
+  }
+
+  // Legs bar: one segment per leg, sized by days, filled as far as you've gone.
+  const legsBar = $('#home-legs');
+  if (legs.length > 1 && phase !== 'before') {
+    legsBar.innerHTML = legs.map((l, i) => {
+      const len = Math.max(1, daysBetween(l.start, l.end));
+      const done = Math.min(1, Math.max(0, daysBetween(l.start, t) / len));
+      const label = i === legIdx && phase === 'during' ? `Leg ${i + 1} · ${escapeHTML(l.title)}` : `Leg ${i + 1}`;
+      return `<div class="leg-seg${i === legIdx && phase === 'during' ? ' now' : ''}" style="flex:${len}">
+        <span class="bar"><span style="width:${(done * 100).toFixed(1)}%"></span></span><span class="leg-name">${label}</span></div>`;
+    }).join('');
+    legsBar.hidden = false;
+  } else legsBar.hidden = true;
+
+  // Three counts.
+  const countries = [...new Set(stops.map((s) => s.country.trim().toLowerCase()))];
+  const beenStops = stops.filter((s) => s.arrive <= t);
+  const beenCountries = new Set(beenStops.map((s) => s.country.trim().toLowerCase()));
+  const counts = phase === 'before'
+    ? [[total, 'days'], [countries.length, plural(countries.length, 'country').replace(/^\d+ /, '').replace('countrys', 'countries')], [stops.length, 'cities']]
+    : [[phase === 'after' ? total : day, `of ${total} days`], [beenCountries.size, `of ${countries.length} countries`], [beenStops.length, `of ${stops.length} cities`]];
+  $('#home-counts').innerHTML = counts.map(([n, l]) => `<div class="count"><b>${n}</b><span>${l}</span></div>`).join('');
+
+  // ----- map -----
+  drawHomeMap();
+
+  // ----- Next -----
+  const nextEl = $('#home-next');
+  if (next) {
+    const days = daysBetween(t, next.arrive);
+    const bookedTravel = sortedBookings().find((b) => b.stopId === next.id && b.type !== 'stay');
+    const how = bookedTravel ? `${escapeHTML(bookedTravel.title)}` : escapeHTML(next.transport || '');
+    const status = next.status === 'booked' ? '<span class="st booked">Booked</span>' : '<span class="st open">Not booked yet</span>';
+    nextEl.innerHTML = `<button type="button" class="next-row" data-stop="${next.id}">
+      <span class="thumb photo"><img alt="" /></span>
+      <span class="next-body"><span class="next-city">${escapeHTML(next.name)}</span>
+        <span class="muted">${parseDate(next.arrive).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}${how ? ` · ${how}` : ''} · ${status}</span></span>
+      <span class="in-pill">${days <= 0 ? 'Today' : days === 1 ? 'Tomorrow' : `${days} days`}</span></button>`;
+    Atlas.setPhoto(nextEl.querySelector('img'), next, 330);
+    nextEl.querySelector('.next-row').addEventListener('click', () => showStop(next.id));
+  } else {
+    nextEl.innerHTML = `<p class="empty">${phase === 'after' ? 'Welcome home.' : 'No more stops planned.'}</p>`;
+  }
+
+  // ----- To-Do -----
+  const attention = $('#attention-list');
+  attention.innerHTML = '';
+  if (!readOnly) {
+    const open = openTodos();
+    $('#home-todo-title').innerHTML = phase === 'before' ? `Before you go <span class="n">${open.length}</span>` : `To-Do <span class="n">${open.length}</span>`;
+    open.slice(0, 3).forEach((x) => attention.appendChild(todoItem(x, { compact: true })));
+    if (!open.length) attention.innerHTML = '<li class="empty">All caught up.</li>';
+  }
+
+  // ----- So far (or the first stops, before the trip) -----
+  const sofar = $('#home-sofar');
+  const shown = phase === 'before' ? stops.slice(0, 4) : [...beenStops.slice(-3), ...stops.filter((s) => s.arrive > t).slice(0, 1)];
+  $('#home-sofar-title').textContent = phase === 'before' ? 'First stops' : 'So far';
+  sofar.innerHTML = shown.map((s) => {
+    const been = s.arrive <= t;
+    return `<button type="button" class="tile photo${been || phase === 'before' ? '' : ' ahead'}" data-stop="${s.id}">
+      ${been || phase === 'before' ? '<img alt="" />' : ''}<span class="tile-name">${escapeHTML(s.name)}</span></button>`;
+  }).join('') || '<p class="empty">Your cities will show up here.</p>';
+  sofar.querySelectorAll('.tile').forEach((el) => {
+    const s = stops.find((x) => x.id === el.dataset.stop);
+    const im = el.querySelector('img');
+    if (im) Atlas.setPhoto(im, s, 330);
+    el.addEventListener('click', () => showStop(s.id));
+  });
+}
+
+// Local time at a place, from its UTC offset in seconds.
+function localTime(offsetSec) {
+  const d = new Date(Date.now() + offsetSec * 1000);
+  return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }).toLowerCase();
+}
+
+function drawHomeMap() {
+  if ($('#view-home').hidden) return;
+  Atlas.draw($('#home-map'), { focus: homePhase() === 'during' ? 'leg' : 'trip', compact: true, onCity: showStop });
+}
+
+// Redraw the Home map when its box changes size (rotation, window resize).
+let homeMapW = 0;
+new ResizeObserver(([e]) => {
+  const w = Math.round(e.contentRect.width);
+  if (w && w !== homeMapW) { homeMapW = w; drawHomeMap(); }
+}).observe($('#home-map'));
+
+// ---------- shared helpers: nights, months, rings, tooltips ----------
 
 // Each night of the trip mapped to the stop you sleep at that night.
 function nightMap() {
@@ -1195,48 +1597,6 @@ function ring(pct, tone) {
   return `<svg class="ring" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="${r}" class="ring-track"/>${arc}</svg>`;
 }
 
-function renderGauges() {
-  const { start, end } = state.trip;
-  const total = Math.max(1, daysBetween(start, end));
-  const elapsed = daysBetween(start, toISO(today()));
-  const stops = sortedStops();
-  const share = (a, b) => (b ? a / b : 0);
-  const pct = (p) => `${Math.round(p * 100)}<small>%</small>`;
-  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-  const gauge = ({ label, p, value, sub, tone = '', goto = '' }) => `
-    <${goto ? `button data-goto="${goto}"` : 'div'} class="gauge ${tone}">
-      <span class="gauge-ring">${ring(p, tone)}<span class="gauge-value">${value}</span></span>
-      <span class="gauge-text"><span class="gauge-label">${label}</span><span class="gauge-sub">${sub}</span></span>
-    </${goto ? 'button' : 'div'}>`;
-
-  const tripP = Math.max(0, Math.min(1, elapsed / total));
-  const cards = [{
-    label: 'Trip progress', p: tripP, value: pct(tripP), goto: 'trip',
-    sub: elapsed < 0 ? `Starts in ${plural(-elapsed, 'day')}` : elapsed >= total ? 'Trip complete' : `Day ${elapsed + 1} of ${total}`,
-  }];
-  if (stops.length) {
-    const booked = stops.filter((s) => s.status === 'booked').length;
-    cards.push({ label: 'Stops booked', p: share(booked, stops.length), value: pct(share(booked, stops.length)),
-      sub: `${booked} of ${plural(stops.length, 'stop')}`, goto: 'trip' });
-  }
-  const sch = schengenStatus();
-  if (sch) {
-    const left = 90 - sch.max;
-    cards.push({ label: 'Schengen days', p: sch.max / 90, value: `${sch.max}<small>/90</small>`,
-      tone: left < 10 ? 'warn' : '', goto: readOnly ? '' : 'todos',
-      sub: left < 0 ? `${plural(-left, 'day')} over the limit` : left < 10 ? `Only ${plural(left, 'day')} to spare` : `${plural(left, 'day')} to spare` });
-  }
-  if (!readOnly) {
-    const all = allTodos();
-    const done = all.filter((x) => x.done).length;
-    if (all.length) {
-      cards.push({ label: 'To-dos done', p: share(done, all.length), value: pct(share(done, all.length)),
-        sub: `${done} of ${all.length} done`, goto: 'todos' });
-    }
-  }
-  $('#gauges').innerHTML = cards.map(gauge).join('');
-}
-
 // Shared hover tooltip for the charts and calendar.
 const chartTip = $('#chart-tip');
 function showTip(e, html) {
@@ -1252,169 +1612,6 @@ function showTip(e, html) {
 }
 const hideTip = () => { chartTip.hidden = true; };
 const stopNames = (stops) => [...new Set(stops)].map((s) => `${flagFor(s)}${escapeHTML(s.name)}`).join(', ');
-
-let monthData = [];
-function renderMonthChart() {
-  const el = $('#chart-months');
-  const nights = nightMap();
-  monthData = tripMonths().map((m) => {
-    const list = [...nights].filter(([d]) => d.startsWith(m.key));
-    return { ...m, n: list.length, stops: list.map(([, s]) => s) };
-  });
-  const totalNights = monthData.reduce((n, m) => n + m.n, 0);
-  $('#nights-total').textContent = totalNights ? `${totalNights} nights planned` : '';
-  if (!totalNights) {
-    el.innerHTML = '<p class="empty">Add stops with dates to see your nights by month.</p>';
-    return;
-  }
-  const W = Math.max(260, el.clientWidth || 560);
-  const H = 250;
-  const pad = { l: 30, r: 14, t: 22, b: 26 };
-  const yMax = Math.max(10, Math.ceil(Math.max(...monthData.map((m) => m.n)) / 10) * 10);
-  const n = monthData.length;
-  const x = (i) => (n === 1 ? (W + pad.l - pad.r) / 2 : pad.l + 8 + (i * (W - pad.l - pad.r - 16)) / (n - 1));
-  const y = (v) => pad.t + (1 - v / yMax) * (H - pad.t - pad.b);
-  const pts = monthData.map((m, i) => [x(i), y(m.n)]);
-  // Smooth curve that never overshoots: horizontal control points halfway between months.
-  let line = `M${pts[0][0]},${pts[0][1]}`;
-  for (let i = 1; i < pts.length; i++) {
-    const mx = (pts[i - 1][0] + pts[i][0]) / 2;
-    line += ` C${mx},${pts[i - 1][1]} ${mx},${pts[i][1]} ${pts[i][0]},${pts[i][1]}`;
-  }
-  const base = y(0);
-  const area = `${line} L${pts.at(-1)[0]},${base} L${pts[0][0]},${base} Z`;
-  const grid = [0, yMax / 2, yMax].map((v) => `
-    <line class="grid" x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}"/>
-    <text class="axis" x="${pad.l - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('');
-  const every = n > 8 ? 2 : 1;
-  const labels = monthData.map((m, i) => (i % every ? '' : `<text class="axis" x="${x(i)}" y="${H - 6}" text-anchor="middle">${m.date.toLocaleDateString(undefined, { month: 'short' })}</text>`)).join('');
-  const peak = monthData.reduce((b, m, i) => (m.n > monthData[b].n ? i : b), 0);
-  const colW = n === 1 ? W : (W - pad.l - pad.r) / (n - 1);
-  const hits = monthData.map((m, i) => `<rect class="hit" data-i="${i}" x="${x(i) - colW / 2}" y="0" width="${colW}" height="${H}"/>`).join('');
-  el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Nights per month">
-    <defs><linearGradient id="line-grad-live" gradientUnits="userSpaceOnUse" x1="${pad.l}" y1="0" x2="${W - pad.r}" y2="0">
-      <stop offset="0" stop-color="#ff4fd8"/><stop offset=".55" stop-color="#a855f7"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>
-    ${grid}
-    <path class="area" d="${area}" fill="url(#area-grad)"/>
-    <path class="line" d="${line}" stroke="url(#line-grad-live)"/>
-    <line class="crosshair" x1="0" x2="0" y1="${pad.t - 6}" y2="${base}" hidden/>
-    ${pts.map(([px, py], i) => `<circle class="dot" data-dot="${i}" cx="${px}" cy="${py}" r="4.5"/>`).join('')}
-    <text class="peak" x="${pts[peak][0]}" y="${pts[peak][1] - 11}" text-anchor="middle">${monthData[peak].n}</text>
-    ${labels}${hits}
-  </svg>`;
-}
-
-$('#chart-months').addEventListener('pointermove', (e) => {
-  const hit = e.target.closest('.hit');
-  const svg = $('#chart-months svg');
-  if (!hit || !svg) return hideTip();
-  const i = Number(hit.dataset.i);
-  const m = monthData[i];
-  const dot = svg.querySelector(`[data-dot="${i}"]`);
-  const cross = svg.querySelector('.crosshair');
-  cross.removeAttribute('hidden');
-  cross.setAttribute('x1', dot.getAttribute('cx'));
-  cross.setAttribute('x2', dot.getAttribute('cx'));
-  svg.querySelectorAll('.dot').forEach((d) => d.classList.toggle('on', d === dot));
-  showTip(e, `<strong>${m.date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</strong>
-    <span>${m.n} night${m.n === 1 ? '' : 's'}</span>${m.stops.length ? `<span class="tip-sub">${stopNames(m.stops)}</span>` : ''}`);
-});
-$('#chart-months').addEventListener('pointerleave', () => {
-  hideTip();
-  $('#chart-months .crosshair')?.setAttribute('hidden', '');
-  document.querySelectorAll('#chart-months .dot.on').forEach((d) => d.classList.remove('on'));
-});
-new ResizeObserver(() => { if (!$('#view-home').hidden) renderMonthChart(); }).observe($('#chart-months'));
-
-const regionKey = (regions) => regions.map((c) => `<span class="key ${c}">${c}</span>`).join('');
-
-let countryRows = [];
-function renderCountryBars() {
-  const byCountry = new Map();
-  sortedStops().forEach((s) => {
-    const name = s.country.trim() || 'Unknown';
-    const row = byCountry.get(name.toLowerCase()) ?? { name, stop: s, nights: 0, stops: [] };
-    row.nights += Math.max(0, daysBetween(s.arrive, s.depart));
-    row.stops.push(s);
-    byCountry.set(name.toLowerCase(), row);
-  });
-  let rows = [...byCountry.values()].filter((r) => r.nights > 0).sort((a, b) => b.nights - a.nights);
-  // Show the top countries; the rest become one line of text instead of a giant bar.
-  const rest = rows.length > 8 ? rows.slice(7) : [];
-  if (rest.length) rows = rows.slice(0, 7);
-  countryRows = rows;
-  const max = Math.max(1, ...rows.map((r) => r.nights));
-  $('#country-key').innerHTML = regionKey(CONTINENTS.filter((c) => rows.some((r) => r.stop?.continent === c)));
-  $('#chart-countries').innerHTML = rows.length
-    ? rows.map((r, i) => `
-      <div class="bar-row" data-i="${i}">
-        <span class="bar-label">${r.other ? '' : flagFor(r.stop)}${escapeHTML(r.name)}</span>
-        <span class="bar-track"><span class="bar ${r.other ? 'other' : r.stop.continent}" style="width:${(r.nights / max) * 100}%"></span></span>
-        <span class="bar-value">${r.nights}</span>
-      </div>`).join('') + (rest.length
-      ? `<p class="muted bars-more">+ ${rest.length} more countries · ${rest.reduce((n, r) => n + r.nights, 0)} nights (${rest.map((r) => escapeHTML(r.name)).join(', ')})</p>` : '')
-    : '<p class="empty">No nights planned yet.</p>';
-}
-$('#chart-countries').addEventListener('pointermove', (e) => {
-  const row = e.target.closest('.bar-row');
-  if (!row) return hideTip();
-  const r = countryRows[Number(row.dataset.i)];
-  showTip(e, `<strong>${r.other ? '' : flagFor(r.stop)}${escapeHTML(r.name)}</strong>
-    <span>${r.nights} night${r.nights === 1 ? '' : 's'}${r.other ? '' : ` · ${r.stop.continent}`}</span>
-    <span class="tip-sub">${stopNames(r.stops)}</span>`);
-});
-$('#chart-countries').addEventListener('pointerleave', hideTip);
-
-let calMonth = null; // 'YYYY-MM' shown in the calendar
-function renderCalendar() {
-  const months = tripMonths();
-  const t = toISO(today());
-  if (!months.some((m) => m.key === calMonth)) {
-    calMonth = (months.find((m) => t.startsWith(m.key)) ?? (t < state.trip.start ? months[0] : months.at(-1)))?.key;
-  }
-  const i = months.findIndex((m) => m.key === calMonth);
-  if (i < 0) return;
-  const { date } = months[i];
-  $('#cal-title').textContent = date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-  $('#cal-prev').disabled = i === 0;
-  $('#cal-next').disabled = i === months.length - 1;
-
-  const nights = nightMap();
-  const lead = (date.getDay() + 6) % 7; // weeks start on Monday
-  const days = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-  const head = ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d) => `<span class="cal-dow">${d}</span>`).join('');
-  const cells = Array.from({ length: lead }, () => '<span></span>');
-  for (let d = 1; d <= days; d++) {
-    const iso = `${calMonth}-${String(d).padStart(2, '0')}`;
-    const s = nights.get(iso);
-    const prev = nights.get(daysBefore(iso, 1));
-    const inTrip = iso >= state.trip.start && iso <= state.trip.end;
-    const cls = ['cal-day', s?.continent, s && 'stay', !s && inTrip && 'trip', iso === t && 'today', s && prev && prev !== s && 'move', s && iso < t && 'past']
-      .filter(Boolean).join(' ');
-    cells.push(`<button class="${cls}" data-day="${iso}"${s ? '' : ' tabindex="-1"'}>${d}</button>`);
-  }
-  $('#calendar').innerHTML = head + cells.join('');
-  const regions = CONTINENTS.filter((c) => [...nights.values()].some((s) => s.continent === c && s.arrive.slice(0, 7) <= calMonth && s.depart.slice(0, 7) >= calMonth));
-  $('#cal-key').innerHTML = `${regionKey(regions)}<span class="key move">Travel day</span>`;
-}
-$('#cal-prev').addEventListener('click', () => { const m = tripMonths(); calMonth = m[Math.max(0, m.findIndex((x) => x.key === calMonth) - 1)].key; renderCalendar(); });
-$('#cal-next').addEventListener('click', () => { const m = tripMonths(); calMonth = m[Math.min(m.length - 1, m.findIndex((x) => x.key === calMonth) + 1)].key; renderCalendar(); });
-$('#calendar').addEventListener('click', (e) => {
-  const day = e.target.closest('.cal-day')?.dataset.day;
-  const s = day && nightMap().get(day);
-  if (s) { hideTip(); showStop(s.id); }
-});
-$('#calendar').addEventListener('pointermove', (e) => {
-  const day = e.target.closest('.cal-day')?.dataset.day;
-  if (!day) return hideTip();
-  const nights = nightMap();
-  const s = nights.get(day);
-  const prev = nights.get(daysBefore(day, 1));
-  const when = parseDate(day).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-  showTip(e, `<strong>${when}</strong>${s ? `<span>${prev && prev !== s ? `${flagFor(prev)}${escapeHTML(prev.name)} → ` : ''}${flagFor(s)}${escapeHTML(s.name)}</span>`
-    : `<span class="tip-sub">${day >= state.trip.start && day <= state.trip.end ? 'Travel / no stay planned' : 'Outside the trip'}</span>`}`);
-});
-$('#calendar').addEventListener('pointerleave', hideTip);
 
 // ---------- Budget: a predicted trip cost, plus what you actually spend ----------
 //
@@ -2210,115 +2407,496 @@ const mapsLink = (l, place) => l.lat && l.lng
   : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${l.name}, ${place}`)}`;
 
 // ---- rendering ----
+//
+// Tabs say when: Don't miss (dated things during your stay), Anytime (the
+// best places, ranked for you), Day trips, Nearby (close to the centre).
+// Sub-tabs say what, with counts. Cards stay light: a photo or icon, the
+// type, the name, one line and two facts. Tap for the full sheet.
+
+const DISC_TABS = [['dont', "Don't miss"], ['any', 'Anytime'], ['trips', 'Day trips'], ['near', 'Nearby']];
+Object.assign(discover, { tab: 'any', sub: 'top', events: [] });
+
+const OUTDOOR_RE = /\bpark\b|garden|beach|hike|hiking|trail|viewpoint|miradouro|lookout|nature|mountain|lake|waterfall|river walk|promenade|cliff|canyon/i;
+const NIGHT_RE = /\bbar\b|\bpub\b|club|cocktail|nightlife|live music|jazz|fado|flamenco|rooftop/i;
+const FREE_RE = /\bfree\b|no charge|free entry|admission free/i;
+const MARKET_RE = /market|mercado|mercat|mercato|markt|feira|rastro|souk|bazaar|flea|marché/i;
+const textOf = (l) => `${l.name} ${l.content || ''} ${l.section || ''}`;
+const hideKey = (l) => `${discover.stopId}|${normName(l.name)}`;
+const isHidden = (l) => state.notForMe.includes(hideKey(l));
 
 function discoverStops() {
   return sortedStops().filter((s) => s.depart >= toISO(today()));
 }
 
+// Ranked, de-duplicated places for this stop (not counting ones you hid).
+function rankedPicks() {
+  return combinedListings().filter((l) => !isHidden(l)).map((l) => rankListing(l)).sort((a, b) => b.score - a.score);
+}
+
+// Sub-tabs for a tab: [key, label, items].
+function discSubtabs(tab, ranked, stop) {
+  const items = (fn) => ranked.filter(({ l }) => fn(l));
+  if (tab === 'any') {
+    const core = ranked.filter(({ l }) => l.type !== 'buy');
+    const saved = wishlistFor(stop.id).map((w) => ({ l: { ...w, origins: [] }, reasons: [], score: 0, saved: true }));
+    return [
+      ['top', 'Top 10', core.slice(0, 10)],
+      ['see', 'Sights', items((l) => l.type === 'see')],
+      ['food', 'Food & drink', items((l) => l.type === 'eat' || (l.type === 'drink' && !/club/i.test(textOf(l))))],
+      ['out', 'Outdoors', items((l) => OUTDOOR_RE.test(textOf(l)))],
+      ['night', 'Nightlife', items((l) => l.type === 'drink' || NIGHT_RE.test(textOf(l)))],
+      ['free', 'Free', items((l) => FREE_RE.test(textOf(l)) || /viewpoint|park|garden/i.test(l.content || ''))],
+      ['saved', 'Saved', saved],
+    ];
+  }
+  if (tab === 'dont') {
+    const t = toISO(today());
+    const ev = discover.events.filter((e) => e.weekly || (e.to || e.sort) >= t) // nothing that's already over
+      .map((e) => ({ l: e, ...eventScore(e), event: true }));
+    const markets = items((l) => MARKET_RE.test(l.name) || (l.type === 'buy' && MARKET_RE.test(l.content || ''))).slice(0, 12);
+    const forYou = ev.filter((x) => x.score >= 2).sort((a, b) => b.score - a.score || a.l.sort.localeCompare(b.l.sort));
+    const of = (...kinds) => ev.filter((x) => kinds.includes(x.l.kind));
+    return [
+      ...(forYou.length ? [['you', 'For you', forYou]] : []),
+      ['all', 'All', [...ev, ...markets.slice(0, 4)]],
+      ['fest', 'Festivals', of('Festival')],
+      ['music', 'Concerts', of('Concert')],
+      ['sport', 'Sports', of('Sports')],
+      ['culture', 'Culture', of('Culture', 'Show', 'Food', 'Event')],
+      ['hol', 'Holidays', of('Holiday')],
+      ['market', 'Markets', markets],
+    ];
+  }
+  if (tab === 'trips') {
+    return [['all', 'All', (discover.goNext || []).map((g) => ({ l: { ...g, type: 'trip', wikiTitle: g.page, content: g.text ? g.text[0].toUpperCase() + g.text.slice(1) : '' }, reasons: [], score: 0, trip: true }))]];
+  }
+  // Nearby: within 2.5 km of the centre, closest first.
+  const near = ranked.filter(({ l }) => l.lat && l.lng && l.type !== 'buy')
+    .map((x) => ({ ...x, km: haversine(stop, { lat: x.l.lat, lng: x.l.lng }) }))
+    .filter((x) => x.km <= 2.5).sort((a, b) => a.km - b.km);
+  return [
+    ['all', 'All', near],
+    ['see', 'See & do', near.filter(({ l }) => l.type === 'see' || l.type === 'do')],
+    ['food', 'Food & drink', near.filter(({ l }) => l.type === 'eat' || l.type === 'drink')],
+  ];
+}
+
+const TILE_ICON = { see: 'pin', do: 'ticket', eat: 'stay', drink: 'users', buy: 'ticket', trip: 'train', Festival: 'users', Holiday: 'alert', Concert: 'ticket', Sports: 'ticket', Show: 'ticket', Event: 'ticket', Culture: 'pin', Food: 'stay' };
+const typeLabel = (x) => x.event ? x.l.kind : x.trip ? 'Day trip' : (x.l.content || '').split(' · ')[0] && x.l.origins?.[0] === 'OpenStreetMap'
+  ? (x.l.content || '').split(' · ')[0] : ({ see: 'Sight', do: 'Activity', eat: 'Food', drink: 'Drinks', buy: 'Shopping' }[x.l.type] || 'Place');
+
+function cardFacts(x) {
+  const l = x.l;
+  if (x.event) return [l.when, l.confirm ? 'Dates to confirm' : l.where || l.price].filter(Boolean);
+  if (x.trip) return [];
+  const facts = [];
+  if (x.km != null) facts.push(x.km < 1 ? `${Math.round(x.km * 1000 / 50) * 50} m` : `${x.km.toFixed(1)} km`);
+  if (l.hours) facts.push(l.hours.length > 28 ? `${l.hours.slice(0, 26)}…` : l.hours);
+  if (l.price) facts.push(l.price.length > 24 ? `${l.price.slice(0, 22)}…` : l.price);
+  if ((l.origins || []).length > 1) facts.push(`${l.origins.length} sources`);
+  if (x.reasons?.length && facts.length < 2) facts.push(x.reasons[0].replace(/^Recommended by \d+ sources$/, 'Well reviewed'));
+  return facts.slice(0, 2);
+}
+const oneLine = (t = '') => {
+  const clean = t.split(' · ').filter((p) => !/^[A-Z][a-z]+( [a-z]+)?$/.test(p) || t.indexOf(' · ') < 0).join(' · ') || t;
+  const first = clean.split(/(?<=[.!?])\s/)[0];
+  return first.length > 110 ? `${first.slice(0, 107)}…` : first;
+};
+
 function renderDiscover() {
   const stops = discoverStops().length ? discoverStops() : sortedStops();
   const select = $('#discover-stop');
   if (!stops.some((s) => s.id === discover.stopId)) discover.stopId = stops[0]?.id ?? null;
+  const t = toISO(today());
   select.innerHTML = stops.map((s) =>
-    `<option value="${s.id}">${sortedStops().indexOf(s) + 1}. ${escapeHTML(s.name)} · ${fmtDate(s.arrive)} – ${fmtDate(s.depart)}</option>`
-  ).join('');
+    `<option value="${s.id}">${escapeHTML(s.name)} · ${s.arrive <= t && t < s.depart ? 'Now' : fmtDate(s.arrive)}</option>`).join('');
   select.value = discover.stopId ?? '';
   const stop = state.stops.find((s) => s.id === discover.stopId);
+  const status = $('#discover-status');
+  const list = $('#discover-list');
   if (!stop) {
-    $('#discover-status').hidden = false;
-    $('#discover-status').textContent = 'Add some stops to your trip to get recommendations.';
-    $('#discover-list').innerHTML = '';
+    status.hidden = false;
+    status.textContent = 'Add some stops to your trip to get recommendations.';
+    list.innerHTML = '';
     return;
   }
   if (document.activeElement !== $('#discover-place')) $('#discover-place').value = discover.place || guidePlaceFor(stop);
-  renderWhileThere(stop);
-  renderGoNext();
-  $('#discover-ask').href = askClaudeUrl(stop);
-  $('#discover-profile-hint').hidden = profileAnswered() > 0;
+  loadEvents(stop);
 
-  // Wishlist for this stop
-  const wish = wishlistFor(stop.id);
-  $('#wishlist-card').hidden = !wish.length;
-  $('#wishlist-title').textContent = `★ Your wishlist for ${stop.name} · ${wish.filter((w) => w.done).length}/${wish.length} done`;
-  const wl = $('#wishlist-list');
-  wl.innerHTML = '';
-  wish.forEach((w) => {
-    const li = document.createElement('li');
-    li.className = `task${w.done ? ' done' : ''}`;
-    li.innerHTML = `
-      <input type="checkbox" ${w.done ? 'checked' : ''} aria-label="Done" />
-      <div class="task-body">
-        <div class="task-text">${escapeHTML(w.name)}</div>
-        <div class="task-meta">${TYPE_LABEL[w.type] ?? ''} · <a href="${mapsLink(w, w.place || stop.name)}" target="_blank" rel="noopener noreferrer">Map</a></div>
-      </div>
-      <button type="button" class="task-x" title="Remove">×</button>`;
-    li.querySelector('input').addEventListener('change', (e) => {
-      w.done = e.target.checked;
-      save();
-      render();
-    });
-    li.querySelector('.task-x').addEventListener('click', () => {
-      state.wishlist = state.wishlist.filter((x) => x.id !== w.id);
-      save();
-      render();
-    });
-    wl.appendChild(li);
-  });
+  const ranked = discover.loading ? [] : rankedPicks();
+  // Tabs, then sub-tabs with counts (empty ones hide, except the first and Saved).
+  $('#disc-tabs').innerHTML = DISC_TABS.map(([k, label]) =>
+    `<button type="button" role="tab" class="${discover.tab === k ? 'active' : ''}" aria-selected="${discover.tab === k}" data-tab="${k}">${label}</button>`).join('');
+  const subs = discSubtabs(discover.tab, ranked, stop).filter(([k, , items], i) => i === 0 || items.length || k === 'saved');
+  if (!subs.some(([k]) => k === discover.sub)) discover.sub = subs[0][0];
+  $('#disc-subtabs').hidden = subs.length < 2;
+  $('#disc-subtabs').innerHTML = subs.map(([k, label, items]) =>
+    `<button type="button" class="chip${discover.sub === k ? ' active' : ''}" data-sub="${k}">${label} <span class="n">${items.length}</span></button>`).join('');
 
-  // Recommendations
-  const status = $('#discover-status');
-  const list = $('#discover-list');
   list.innerHTML = '';
   $('#discover-more').hidden = true;
   if (discover.loading) {
     status.hidden = false;
-    status.textContent = `Finding things to do in ${discover.place}…`;
+    status.textContent = `Finding the good stuff in ${discover.place}…`;
     return;
   }
-  const all = combinedListings();
-  if (discover.error && !all.length) {
-    status.hidden = false;
-    status.textContent = discover.error;
-    return;
-  }
-  const ranked = all
-    .filter((l) => discover.cat === 'all' || l.type === discover.cat)
-    .map((l) => rankListing(l))
-    .sort((a, b) => b.score - a.score);
-  status.hidden = ranked.length > 0 && !discover.error;
-  if (!ranked.length) status.textContent = 'Nothing listed in this category. Try another one.';
-  else if (discover.error) status.textContent = `${discover.error} Showing places from OpenStreetMap and Wikipedia instead.`;
+  const items = subs.find(([k]) => k === discover.sub)[2];
+  status.hidden = items.length > 0;
+  status.textContent = discover.tab === 'dont' ? `Nothing of this kind found for ${stop.name} during your stay yet. Try the links below or Ask Claude.`
+    : discover.tab === 'trips' ? `No day trips listed for ${discover.place}. Ask Claude for ideas.`
+    : discover.sub === 'saved' ? 'Tap the bookmark on anything to save it here.'
+    : discover.error || 'Nothing here yet. Try another tab.';
+  if (discover.error && items.length && discover.tab === 'any') { status.hidden = false; status.textContent = `${discover.error} Showing places from OpenStreetMap and Wikipedia instead.`; }
 
-  ranked.slice(0, discover.shown).forEach(({ l, reasons }) => {
-    const saved = isSaved(stop.id, l.name);
-    const meta = [l.section && !LISTING_TYPES.includes(l.section.toLowerCase()) && l.section, l.price, l.hours]
-      .filter(Boolean).map(escapeHTML).join(' · ');
-    const li = document.createElement('li');
-    li.className = 'rec';
-    li.innerHTML = `
-      <div class="rec-main">
-        <div class="rec-top"><span class="rec-type">${TYPE_LABEL[l.type]}</span>
-          ${reasons.length ? `<span class="match">✓ ${escapeHTML(reasons.slice(0, 2).join(' · '))}</span>` : ''}
-          <span class="rec-src" title="Where this suggestion comes from">${escapeHTML((l.origins || ['Wikivoyage']).join(' · '))}</span></div>
-        <div class="rec-title">${escapeHTML(l.name)}</div>
-        ${l.content ? `<p class="rec-text">${escapeHTML(l.content)}</p>` : ''}
-        ${meta ? `<div class="rec-meta">${meta}</div>` : ''}
-      </div>
-      <div class="rec-actions">
-        <button type="button" class="star${saved ? ' on' : ''}">${saved ? '★ Saved' : '☆ Save'}</button>
-        <a class="button ghost small" href="${mapsLink(l, discover.place)}" target="_blank" rel="noopener noreferrer">Map</a>
-        ${l.url ? `<a class="button ghost small" href="${escapeHTML(l.url)}" target="_blank" rel="noopener noreferrer">Website</a>` : ''}
-      </div>`;
-    li.querySelector('.star').addEventListener('click', () => toggleSaved(l));
-    list.appendChild(li);
-  });
-  $('#discover-more').hidden = ranked.length <= discover.shown;
+  // Must see: the top three that more than one source (or the travel guide) backs.
+  const top = new Set(discover.tab === 'any' ? ranked.filter(({ l }) => (l.origins || []).length > 1 || (l.origins || []).includes('Wikivoyage')).slice(0, 3).map(({ l }) => l.name) : []);
+  items.slice(0, discover.shown).forEach((x, i) => list.appendChild(discCard(x, stop, x.event ? !!x.l.big : top.has(x.l.name) || (x.l.origins || []).length > 2, discover.sub === 'top' ? i + 1 : 0)));
+  $('#disc-blurb').textContent = discBlurb(stop, items.length);
+  // What's on: links to each city's own event calendars (they open in the browser; nothing is sent from the app).
+  const extra = $('#disc-extra');
+  extra.hidden = discover.tab !== 'dont';
+  if (!extra.hidden) {
+    const city = guidePlaceFor(stop) || stop.name;
+    const links = whatsOnLinks(city).map(([label, url]) => `<a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer">${escapeHTML(label)}</a>`);
+    extra.innerHTML = `<span class="disc-extra-label">What’s on in ${escapeHTML(city)}</span>${links.join('')}`;
+  }
+  $('#discover-more').hidden = items.length <= discover.shown;
   $('#discover-source').href = `https://en.wikivoyage.org/wiki/${encodeURIComponent((discover.title || discover.place).replace(/ /g, '_'))}`;
+  loadCardPhotos();
+}
+
+function discBlurb(stop, n) {
+  const city = discover.place || stop.name;
+  if (discover.tab === 'dont') {
+    if (discover.sub === 'you') return `What's on while you're in ${city}, picked from your travel profile.`;
+    return `Only happening while you're in ${city}, soonest first.`;
+  }
+  if (discover.tab === 'trips') return `Places worth a day out from ${city}. Tap one to see its guide.`;
+  if (discover.tab === 'near') return `Within a short walk of central ${city}, closest first.`;
+  if (discover.sub === 'top') return `If you only do ten things in ${city}. Mixed types, ranked for you.`;
+  if (discover.sub === 'saved') return `Your saved places in ${city}.`;
+  return `The ${n} best, ranked for you.`;
+}
+
+// Sights and activities usually have a Wikipedia article (with a photo) under the same name.
+const hasWikiPhoto = (x) => !x.event && (x.l.wikiTitle || x.l.origins?.includes('Wikipedia') || ['see', 'do'].includes(x.l.type));
+
+function discCard(x, stop, mustSee, rank = 0) {
+  const l = x.l;
+  const li = document.createElement('li');
+  li.className = `disc-card${mustSee ? ' must' : ''}`;
+  const saved = !x.event && !x.trip && isSaved(stop.id, l.name);
+  const facts = cardFacts(x);
+  const kindIcon = TILE_ICON[x.event ? l.kind : l.type] || 'pin';
+  li.innerHTML = `
+    <div class="disc-photo photo t-${escapeHTML(x.event ? l.kind : l.type || 'see')}"${hasWikiPhoto(x) ? ` data-wiki="${escapeHTML(l.wikiTitle || l.name)}"` : ''}><img alt="" /><span class="tile-icon">${icon(kindIcon)}</span>${rank ? `<span class="rank">#${rank}</span>` : ''}${x.event && !l.weekly ? `<span class="date-badge">${escapeHTML(parseDate(l.sort).toLocaleDateString(undefined, { month: 'short' }))}<b>${parseDate(l.sort).getDate()}</b></span>` : ''}</div>
+    <div class="disc-body">
+      <p class="disc-type">${mustSee ? `<span class="must-tag">${x.event ? (x.l.trip ? 'Worth the trip' : 'Headline') : 'Must see'}</span>` : ''}${escapeHTML(typeLabel(x))}</p>
+      <h3 class="disc-name">${escapeHTML(l.name)}</h3>
+      ${l.content || l.note ? `<p class="disc-line">${escapeHTML(oneLine(l.note || l.content))}</p>` : ''}
+      ${facts.length ? `<p class="disc-facts">${facts.map(escapeHTML).join('<span>·</span>')}</p>` : ''}
+    </div>
+    ${x.event || x.trip ? '' : `<button type="button" class="bookmark${saved ? ' on' : ''}" aria-label="${saved ? 'Saved' : 'Save'}" aria-pressed="${saved}">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4h11v16l-5.5-4-5.5 4z"/></svg></button>`}`;
+  li.querySelector('.bookmark')?.addEventListener('click', (e) => { e.stopPropagation(); toggleSaved(l); });
+  li.addEventListener('click', () => {
+    if (x.trip) { discover.tab = 'any'; discover.sub = 'top'; $('#discover-place').value = l.page; loadDiscover(l.page); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    openPlace(x, stop);
+  });
+  // Swipe left: Not for me.
+  if (!x.event && !x.trip && x.saved !== true) {
+    let x0 = null; let y0 = 0;
+    li.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+    li.addEventListener('touchend', (e) => {
+      if (x0 == null) return;
+      const dx = e.changedTouches[0].clientX - x0;
+      const dy = Math.abs(e.changedTouches[0].clientY - y0);
+      x0 = null;
+      if (dx < -70 && dy < 30) { li.classList.add('gone'); setTimeout(() => hidePick(l), 200); }
+    });
+  }
+  return li;
+}
+
+function hidePick(l) {
+  if (!isHidden(l)) state.notForMe.push(hideKey(l));
+  if (isSaved(discover.stopId, l.name)) state.wishlist = state.wishlist.filter((w) => !(w.stopId === discover.stopId && w.name === l.name));
+  save();
+  renderDiscover();
+  toast(`Hidden: ${l.name}`, 'Undo', () => {
+    state.notForMe = state.notForMe.filter((k) => k !== hideKey(l));
+    save();
+    renderDiscover();
+  });
+}
+
+// Photos for cards that have a Wikipedia article (one request for the batch).
+async function loadCardPhotos() {
+  const boxes = [...document.querySelectorAll('#discover-list .disc-photo[data-wiki]')];
+  if (!boxes.length) return;
+  const urls = await Atlas.wikiPhotos(boxes.map((b) => b.dataset.wiki));
+  boxes.forEach((b) => {
+    const url = urls[b.dataset.wiki];
+    if (!url) return;
+    const img = b.querySelector('img');
+    img.crossOrigin = 'anonymous';
+    img.referrerPolicy = 'no-referrer';
+    img.onload = () => b.classList.add('has-photo');
+    img.src = url;
+  });
+}
+
+// The full sheet for one place.
+const placeDialog = $('#place-dialog');
+let placeOpen = null;
+let placeOpenEvent = null;
+function openPlace(x, stop) {
+  const l = x.l;
+  placeOpen = l;
+  $('#place-type').textContent = [typeLabel(x), l.source || (l.origins || []).join(' · ')].filter(Boolean).join(' · ');
+  placeOpenEvent = x.event ? x : null;
+  $('#place-name').textContent = l.name;
+  $('#place-text').textContent = l.content || l.note || '';
+  $('#place-facts').innerHTML = [
+    x.event && ['When', l.confirm ? `${l.when} (dates to confirm)` : l.when], l.where && ['Where', l.where.replace(/^In /, '')],
+    l.hours && ['Hours', l.hours], l.price && ['Price', l.price], l.address && ['Address', l.address],
+    x.km != null && ['From the centre', `${x.km.toFixed(1)} km`], x.reasons?.length && ['Why it’s here', x.reasons.join(', ')],
+  ].filter(Boolean).map(([k, v]) => `<div><span class="k">${k}</span><span>${escapeHTML(String(v))}</span></div>`).join('');
+  const saved = isSaved(stop.id, l.name);
+  $('#place-save').textContent = saved ? 'Saved' : 'Save';
+  $('#place-save').classList.toggle('on', saved);
+  $('#place-map').href = mapsLink(l, discover.place);
+  $('#place-web').hidden = !l.url;
+  if (l.url) $('#place-web').href = l.url;
+  $('#place-web').textContent = x.event && ['Concert', 'Sports', 'Show', 'Event'].includes(l.kind) ? 'Tickets' : 'Website';
+  $('#place-save').hidden = !!x.event;
+  $('#place-hide').hidden = !!x.event;
+  $('#place-ask').href = askClaudeUrl(stop, x.event
+    ? `Tell me about ${l.name} in ${discover.place} (${l.when}): is it worth it, how to get tickets or a good spot, what it costs, and anything to know before going.`
+    : `Tell me about ${l.name} in ${discover.place}: is it worth it, the best time to go, how long to spend, and anything to know before going.`);
+  const box = placeDialog.querySelector('.city-photo');
+  box.classList.remove('has-photo');
+  box.querySelector('.tile-icon').innerHTML = icon(TILE_ICON[x.event ? l.kind : l.type] || 'pin');
+  const img = box.querySelector('img');
+  img.removeAttribute('src');
+  if (hasWikiPhoto(x)) {
+    Atlas.wikiPhotos([l.wikiTitle || l.name], 960).then((u) => {
+      const url = u[l.wikiTitle || l.name];
+      if (!url || placeOpen !== l) return;
+      img.crossOrigin = 'anonymous';
+      img.onload = () => box.classList.add('has-photo');
+      img.src = url;
+    });
+  }
+  placeDialog.showModal();
+}
+$('#place-close').addEventListener('click', () => placeDialog.close());
+placeDialog.addEventListener('click', (e) => { if (e.target === placeDialog) placeDialog.close(); });
+$('#place-save').addEventListener('click', () => { if (placeOpen) toggleSaved(placeOpen); placeDialog.close(); });
+$('#place-hide').addEventListener('click', () => { const l = placeOpen; placeDialog.close(); if (l) hidePick(l); });
+$('#place-todo').addEventListener('click', () => {
+  const l = placeOpen;
+  if (!l) return;
+  const ev = placeOpenEvent?.l === l ? l : null;
+  const day = ev && !ev.weekly && isDayStr(ev.from || ev.sort) ? (ev.from || ev.sort) : '';
+  state.todos.push({ id: uid(), text: ev && ev.url ? `Get tickets: ${l.name}` : `Go to ${l.name}`, due: day, stopId: discover.stopId, done: false });
+  save();
+  render();
+  placeDialog.close();
+  toast(`Added to To-Do: ${l.name}`);
+});
+
+// A small message at the bottom of the screen, with an optional action.
+function toast(text, action, fn) {
+  let el = $('#toast');
+  if (!el) { el = document.createElement('div'); el.id = 'toast'; el.className = 'toast'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+  el.innerHTML = `<span>${escapeHTML(text)}</span>${action ? `<button type="button" class="link">${escapeHTML(action)}</button>` : ''}`;
+  el.querySelector('button')?.addEventListener('click', () => { el.hidden = true; fn?.(); });
+  el.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { el.hidden = true; }, 4500);
+}
+
+// Dated things during the stay: the researched trip list, live concert and
+// sports listings (Ticketmaster, when a key is set in config.js), then public holidays.
+let eventsFor = '';
+const fmtRange = (from, to) => (from === to ? fmtDate(from)
+  : from.slice(0, 7) === to.slice(0, 7) ? `${fmtDate(from)}–${parseDate(to).getDate()}` : `${fmtDate(from)} – ${fmtDate(to)}`);
+// City event calendars. Only pages that exist for that city; Songkick works everywhere.
+const WHATS_ON = {
+  Barcelona: [['Time Out', 'https://www.timeout.com/barcelona']],
+  Madrid: [['Madrid tourism calendar', 'https://www.esmadrid.com/agenda'], ['Time Out', 'https://www.timeout.com/madrid']],
+  Lisbon: [['Time Out', 'https://www.timeout.com/lisbon']],
+  Porto: [['Time Out', 'https://www.timeout.com/porto']],
+  Rome: [['Rome tourism: music', 'https://www.turismoroma.it/en/tipo-evento/music'], ['Time Out', 'https://www.timeout.com/rome']],
+  Florence: [['Florence tourism calendar', 'https://www.feelflorence.it/en/events']],
+  Prague: [['Prague concerts calendar', 'https://prague.eu/en/akce-kategorie/concerts'], ['Time Out', 'https://www.timeout.com/prague']],
+  Vienna: [['Vienna tourism calendar', 'https://www.wien.info/en/now-on/events'], ['Time Out', 'https://www.timeout.com/vienna']],
+  Budapest: [['Time Out', 'https://www.timeout.com/budapest']],
+  Ljubljana: [['Ljubljana tourism calendar', 'https://www.visitljubljana.com/en/visitors/events/events-in-ljubljana/']],
+  Bangkok: [['Time Out', 'https://www.timeout.com/bangkok']],
+};
+// For a stop named after a country, the cities it most likely means.
+const WHATS_ON_COUNTRY = {
+  Portugal: ['Lisbon', 'Porto'], Italy: ['Rome', 'Florence'], Czechia: ['Prague'], 'Czech Republic': ['Prague'],
+  Austria: ['Vienna'], Hungary: ['Budapest'], Slovenia: ['Ljubljana'], Thailand: ['Bangkok'],
+};
+function whatsOnLinks(city) {
+  const cities = WHATS_ON[city] ? [city] : WHATS_ON_COUNTRY[city];
+  if (!cities) return [['Songkick (gigs)', `https://www.songkick.com/search?query=${encodeURIComponent(city)}&type=locations`]];
+  const named = cities.length > 1 || cities[0] !== city;
+  return cities.flatMap((c) => [
+    ...WHATS_ON[c].map(([label, url]) => [named ? `${c}: ${label}` : label, url]),
+    [named ? `${c}: Songkick` : 'Songkick (gigs)', `https://www.songkick.com/search?query=${encodeURIComponent(c)}&type=locations`],
+  ]);
+}
+
+// Where headline events happen, to work out which stops are within reach.
+const EVENT_PLACES = {
+  Barcelona: [41.39, 2.17], Madrid: [40.42, -3.70], Valencia: [39.47, -0.38], Lisbon: [38.72, -9.14], Porto: [41.15, -8.61],
+  Rome: [41.90, 12.50], Venice: [45.44, 12.33], Vienna: [48.21, 16.37], Budapest: [47.50, 19.04], Prague: [50.08, 14.44],
+  Ljubljana: [46.06, 14.51], 'Alpe d’Huez': [45.09, 6.07], Amsterdam: [52.37, 4.90], Bangkok: [13.76, 100.50],
+  'Luang Prabang': [19.89, 102.13], Manila: [14.60, 120.98], Marrakech: [31.63, -7.98], 'Siem Reap': [13.36, 103.86],
+};
+const REACH_KM = 1500; // about a short flight
+const kmBetween = (a, b) => {
+  const r = Math.PI / 180, dLat = (b[0] - a[0]) * r, dLng = (b[1] - a[1]) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLng / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+};
+
+async function loadEvents(stop) {
+  const key = `${stop.id}:${stop.arrive}:${stop.depart}`;
+  if (eventsFor === key) return;
+  eventsFor = key;
+  discover.events = [];
+  if (isIdea(stop)) return;
+  const cc = countryCodeOf(stop);
+  const inStop = (from, to) => from <= stop.depart && to >= stop.arrive;
+  const place = `${stop.name} ${stop.guidePlace || ''}`.toLowerCase();
+  // A stop named after its country ("Italy") covers all of that country's cities.
+  const countryStop = stop.name.trim().toLowerCase() === (stop.country || '').trim().toLowerCase();
+  const cityOk = (e) => !e.city || place.includes(e.city.toLowerCase()) || (e.match || []).some((m) => place.includes(m)) || countryStop;
+  // Weekdays the stay covers (0 = Sunday), for things that only happen on some days.
+  const stayDays = new Set();
+  for (let d = parseDate(stop.arrive); toISO(d) <= stop.depart && stayDays.size < 7; d = addDays(d, 1)) stayDays.add(d.getDay());
+  const daysOk = (e) => !e.days || e.days.some((d) => stayDays.has(d));
+  const curated = TRIP_EVENTS.filter((e) => e.cc === cc && cityOk(e) && daysOk(e) && (e.weekly || inStop(e.from, e.to)))
+    .map((e) => {
+      const from = e.weekly ? stop.arrive : e.from;
+      const where = [e.where, e.city && countryStop ? `${e.where ? '' : 'In '}${e.city}` : ''].filter(Boolean).join(', ');
+      return {
+        ...e, kind: e.kind || 'Festival', type: e.kind || 'Festival', sort: e.weekly ? `${stop.arrive}~` : from,
+        when: e.weekly ? weeklyWhen(e) : fmtRange(e.from, e.to), where,
+      };
+    });
+  // Big events elsewhere that are within reach during the stay.
+  const here = [stop.lat, stop.lng];
+  // Skip ones another stop on the trip already puts you at.
+  const atOtherStop = (e) => sortedStops().some((o) => o.id !== stop.id && o.arrive <= e.to && o.depart >= e.from && countryCodeOf(o) === e.cc
+    && (o.name.trim().toLowerCase() === (o.country || '').trim().toLowerCase() || `${o.name} ${o.guidePlace || ''}`.toLowerCase().includes(e.city.toLowerCase())));
+  const nearby = !stop.lat ? [] : TRIP_EVENTS.filter((e) => e.big && !e.weekly && EVENT_PLACES[e.city] && inStop(e.from, e.to) && !curated.some((c) => c.name === e.name) && !atOtherStop(e))
+    .map((e) => ({ e, km: kmBetween(here, EVENT_PLACES[e.city]) }))
+    .filter(({ km }) => km > 40 && km <= REACH_KM)
+    .map(({ e, km }) => ({
+      ...e, type: e.kind, sort: e.from, trip: true, when: fmtRange(e.from, e.to),
+      where: `${e.city} · ${km < 400 ? `about ${Math.round(km / 10) * 10} km away` : 'a short flight away'}`, confirm: false,
+      note: `${e.note}${e.confirm ? ' Date still to be confirmed.' : ''}`,
+    }));
+  curated.push(...nearby);
+  discover.events = curated;
+  const [ticketed, holidays] = await Promise.all([loadTicketed(stop), cc ? loadStayHolidays(stop, cc) : []]);
+  if (eventsFor !== key) return;
+  const dupe = (h) => curated.some((f) => f.name.toLowerCase().includes(h.name.toLowerCase()) || h.name.toLowerCase().includes(f.name.toLowerCase().split(' (')[0]));
+  discover.events = [...curated, ...ticketed, ...holidays.filter((h) => !dupe(h))].sort((a, b) => a.sort.localeCompare(b.sort));
+  if (!$('#view-discover').hidden) renderDiscover();
+}
+
+const DAY_NAMES = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
+function weeklyWhen(e) {
+  if (!e.days) return e.kind === 'Sports' ? 'Most weekends' : 'Most days';
+  if (e.days.length === 2 && e.days.includes(6) && e.days.includes(0)) return 'Weekends';
+  return e.days.map((d) => DAY_NAMES[d]).join(' and ');
+}
+
+async function loadStayHolidays(stop, cc) {
+  const years = [...new Set([stop.arrive.slice(0, 4), stop.depart.slice(0, 4)])];
+  const lists = await Promise.all(years.map((y) => loadHolidays(cc, y)));
+  return lists.flat().filter((h) => h.global && h.date >= stop.arrive && h.date <= stop.depart)
+    .map((h) => ({ when: fmtDate(h.date), sort: h.date, name: h.name, note: `Public holiday${h.local && h.local !== h.name ? ` (${h.local})` : ''}: banks, many shops and some sights close.`, kind: 'Holiday', type: 'Holiday' }));
+}
+
+// Concerts, games and shows near the stop during the stay, from Ticketmaster's
+// free Discovery API. Only the place and dates are sent; cached for 12 hours.
+async function loadTicketed(stop) {
+  const apiKey = str((window.WANDERLOG_CONFIG || {}).ticketmasterKey).trim();
+  if (!apiKey || !stop.lat || !stop.lng) return [];
+  const cacheKey = `tm:${stop.lat.toFixed(2)},${stop.lng.toFixed(2)}:${stop.arrive}:${stop.depart}`;
+  try {
+    const cached = JSON.parse(localStorage.getItem(cacheKey) || 'null');
+    if (cached && Date.now() - cached.at < 12 * 3600000) return cached.list;
+  } catch { /* no cache */ }
+  const params = new URLSearchParams({
+    apikey: apiKey, latlong: `${stop.lat.toFixed(4)},${stop.lng.toFixed(4)}`, radius: '30', unit: 'km',
+    startDateTime: `${stop.arrive}T00:00:00Z`, endDateTime: `${stop.depart}T23:59:59Z`, size: '100', sort: 'date,asc', locale: '*',
+  });
+  let data;
+  try {
+    const res = await fetch(`https://app.ticketmaster.com/discovery/v2/events.json?${params}`, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+    if (!res.ok) return [];
+    data = await res.json();
+  } catch { return []; } // offline: try again later
+  const seen = new Set();
+  const list = (data?._embedded?.events || []).map((ev) => {
+    const date = ev?.dates?.start?.localDate;
+    if (!isDayStr(date) || date < stop.arrive || date > stop.depart) return null;
+    const name = str(ev.name).slice(0, 120);
+    const k = `${name.toLowerCase()}|${date}`; // the same show is often listed once per ticket type
+    if (!name || seen.has(k)) return null;
+    seen.add(k);
+    const c = (ev.classifications || [])[0] || {};
+    const seg = str(c.segment?.name);
+    const genre = [c.genre?.name, c.subGenre?.name].map(str).find((g) => g && g !== 'Undefined' && g !== 'Other') || '';
+    const kind = seg === 'Music' ? 'Concert' : seg === 'Sports' ? 'Sports' : seg === 'Arts & Theatre' ? 'Show' : 'Event';
+    const venue = str(ev._embedded?.venues?.[0]?.name).slice(0, 80);
+    const time = str(ev.dates.start.localTime).slice(0, 5);
+    const p = (ev.priceRanges || [])[0];
+    const price = p && Number.isFinite(p.min) ? `From ${Math.round(p.min)} ${str(p.currency)}`.trim() : '';
+    const url = /^https:\/\/[^\s"]+$/.test(str(ev.url)) ? ev.url : '';
+    return {
+      kind, type: kind, name, sort: date, when: `${fmtDate(date)}${time ? `, ${time}` : ''}`, genre, price, url,
+      note: [genre, venue && `at ${venue}`].filter(Boolean).join(' ') || 'Tickets on Ticketmaster.',
+      where: venue, source: 'Ticketmaster',
+      tags: kind === 'Concert' ? ['Live music'] : kind === 'Sports' ? ['Sports'] : kind === 'Show' ? ['Art', 'Local culture'] : [],
+    };
+  }).filter(Boolean).slice(0, 60);
+  try { localStorage.setItem(cacheKey, JSON.stringify({ at: Date.now(), list })); } catch { /* storage full */ }
+  return list;
+}
+
+// How well an event suits the travel profile (for "For you").
+const EVENT_INTERESTS = {
+  Concert: ['Live music'], Sports: ['Sports'], Festival: ['Festivals & events'], Food: ['Food & restaurants'],
+  Culture: ['Art', 'Museums & history'], Show: ['Art'], Market: ['Markets & shopping'],
+};
+function eventScore(e, profile = state.profile || {}) {
+  const want = profile.interests || [];
+  const reasons = [...new Set([...(EVENT_INTERESTS[e.kind] || []), ...(e.tags || [])])].filter((t) => want.includes(t));
+  let score = reasons.length * 2 + (e.big ? 1 : 0);
+  if (e.kind === 'Concert' && profile.nightlife === 'Bars and live music') score += 1;
+  if (e.kind === 'Concert' && profile.nightlife === 'Clubs and late nights' && /electronic|dance|house|techno/i.test(`${e.genre} ${e.note}`)) {
+    score += 2; reasons.push('Your nightlife');
+  }
+  if (e.kind === 'Concert' && profile.nightlife === 'Not really my thing' && !want.includes('Live music')) score -= 1;
+  if (/crowd/i.test(profile.avoid || '') && e.big && e.kind === 'Festival') score -= 1;
+  if (e.free && profile.budget === 'Shoestring') { score += 1; reasons.push('Free'); }
+  if (e.kind === 'Holiday') score = 0;
+  return { score, reasons };
 }
 
 async function loadDiscover(place) {
   if (!place) return;
-  Object.assign(discover, { place, loading: true, error: '', listings: [], goNext: [], extra: [], shown: 20 });
+  Object.assign(discover, { place, loading: true, error: '', listings: [], goNext: [], extra: [], shown: 24 });
   renderDiscover();
   loadExtras(place); // OpenStreetMap and Wikipedia, alongside the guide
   try {
@@ -2345,6 +2923,14 @@ function openDiscover() {
   if (stop && (discover.place !== guidePlaceFor(stop) || discover.error)) loadDiscover(guidePlaceFor(stop));
   else renderDiscover();
 }
+// From a city popup: "Things to do".
+function openDiscoverFor(stopId) {
+  discover.stopId = stopId;
+  discover.tab = 'any';
+  discover.sub = 'top';
+  goTo('discover');
+  openDiscover();
+}
 
 $('#discover-stop').addEventListener('change', (e) => {
   discover.stopId = e.target.value;
@@ -2366,15 +2952,57 @@ $('#discover-go').addEventListener('click', searchDiscoverPlace);
 $('#discover-place').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); searchDiscoverPlace(); }
 });
-document.querySelectorAll('#discover-filters .chip').forEach((chip) => chip.addEventListener('click', () => {
-  document.querySelectorAll('#discover-filters .chip').forEach((c) => c.classList.toggle('active', c === chip));
-  discover.cat = chip.dataset.cat;
-  discover.shown = 20;
+$('#disc-tabs').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tab]');
+  if (!b) return;
+  discover.tab = b.dataset.tab;
+  discover.sub = '';
+  discover.shown = 24;
   renderDiscover();
-}));
+});
+$('#disc-subtabs').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-sub]');
+  if (!b) return;
+  discover.sub = b.dataset.sub;
+  discover.shown = 24;
+  renderDiscover();
+});
 $('#discover-more').addEventListener('click', () => {
-  discover.shown += 20;
+  discover.shown += 24;
   renderDiscover();
+});
+
+// Ask Claude, broadly: your own question, or a starter, for this stop.
+const askDialog = $('#ask-dialog');
+const ASK_STARTERS = [
+  ["What's on", (s) => `What events, concerts, markets or games are on in ${s.name} while I'm there? Give dates and how to get tickets.`],
+  ['Day trip', (s) => `What's the single best day trip from ${s.name} for me, and how do I do it cheaply?`],
+  ['Where locals eat', (s) => `Where do locals actually eat in ${s.name}? A few places at different prices, and what to order.`],
+  ['Hidden gems', (s) => `What are three hidden gems in ${s.name} that most visitors miss?`],
+  ['Plan a day', (s) => `Plan one great day in ${s.name} for me, morning to night, with rough costs.`],
+  ['Nights out', (s) => `Where should I go out at night in ${s.name}, given my style?`],
+];
+$('#btn-ask').addEventListener('click', () => {
+  const stop = state.stops.find((s) => s.id === discover.stopId);
+  if (!stop) return;
+  $('#ask-where').textContent = `${stop.name}, ${stop.country}${isIdea(stop) ? '' : ` · ${shortRange(stop.arrive, stop.depart)}`}`;
+  $('#ask-prompts').innerHTML = ASK_STARTERS.map(([label], i) => `<button type="button" class="chip" data-i="${i}">${label}</button>`).join('');
+  $('#ask-form').elements.q.value = '';
+  askDialog.showModal();
+});
+$('#ask-prompts').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-i]');
+  const stop = state.stops.find((s) => s.id === discover.stopId);
+  if (!b || !stop) return;
+  $('#ask-form').elements.q.value = ASK_STARTERS[+b.dataset.i][1](stop);
+});
+$('#ask-cancel').addEventListener('click', () => askDialog.close());
+$('#ask-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const stop = state.stops.find((s) => s.id === discover.stopId);
+  const q = e.target.elements.q.value.trim();
+  window.open(askClaudeUrl(stop, q || null), '_blank', 'noopener');
+  askDialog.close();
 });
 
 // ---------- Discover: more sources (OpenStreetMap, Wikipedia) ----------
@@ -2473,7 +3101,7 @@ async function loadOsm({ lat, lng }) {
 }
 
 // Wikipedia articles near the stop, minus streets, stations, schools and the like.
-const WP_SKIP = /\b(station|metro|railway|airport|school|college|university|hospital|street|road|avenue|square in|district|neighbou?rhood|quarter of|municipality|village|town|city|province|region|electoral|constituency|company|football club|hotel|embassy|office|building in|apartment)\b/i;
+const WP_SKIP = /\b(list of|stock exchange|police|military|academy|civil parish|parish|former|taifa|ministry|court|bank|newspaper|station|metro|railway|airport|school|college|university|hospital|street|road|avenue|square in|district|neighbou?rhood|quarter of|municipality|village|town|city|province|region|electoral|constituency|company|football club|hotel|embassy|office|building in|apartment)\b/i;
 async function loadWikipedia({ lat, lng }) {
   const key = `wp:${lat.toFixed(3)},${lng.toFixed(3)}`;
   const hit = cached(key, EXTRA_CACHE_DAYS);
@@ -2491,7 +3119,8 @@ async function loadWikipedia({ lat, lng }) {
       name: p.title.slice(0, 120), origin: 'Wikipedia', notable: true,
       wikidata: /^Q\d+$/.test(p.pageprops?.wikibase_item || '') ? p.pageprops.wikibase_item : '',
       section: '', alt: '', address: '', price: '', hours: '',
-      content: str(p.extract || p.description).slice(0, 300),
+      // Drop the pronunciation and translation asides from the first line.
+      content: str(p.extract || p.description).replace(/\s*\([^()]*(pronunciation|Portuguese|Spanish|Italian|French|German|Arabic|English|[\[\]ˈ])[^()]*\)/g, '').slice(0, 300),
       url: `https://en.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g, '_'))}`,
       lat: p.coordinates?.[0]?.lat ?? null, lng: p.coordinates?.[0]?.lon ?? null,
     }))
@@ -2572,39 +3201,123 @@ function parseGoNext(text = '') {
   }).filter(Boolean).slice(0, 10);
 }
 
-function renderGoNext() {
-  const items = discover.loading ? [] : discover.goNext ?? [];
-  $('#discover-trips').hidden = !items.length;
-  $('#discover-gonext').innerHTML = items.map((g) => `
-    <li class="trip-item">
-      <div><div class="task-text">${escapeHTML(g.name)}</div>${g.text ? `<div class="task-meta">${escapeHTML(g.text)}</div>` : ''}</div>
-      <button type="button" class="small ghost" data-guide="${escapeHTML(g.page)}">See guide</button>
-    </li>`).join('');
-}
-$('#discover-gonext').addEventListener('click', (e) => {
-  const page = e.target.closest('[data-guide]')?.dataset.guide;
-  if (!page) return;
-  $('#discover-place').value = page;
-  loadDiscover(page);
-  window.scrollTo({ top: 0, behavior: 'smooth' });
-});
-
 // Festivals and other dates worth planning around, for this trip's route and
 // beyond. Dates marked "expected" follow the moon and can shift by a day or two.
+// Dated things worth planning around, researched for this trip's stops and
+// dates. kind: Festival, Concert, Sports, Food, Culture. tags: travel-profile
+// interests it suits (for "For you"). confirm: organisers hadn't published
+// final dates yet. big: a headline event. weekly: happens most weeks of a stay
+// (clubs' home games, nightly shows), so it's shown for the whole stay.
 const TRIP_EVENTS = [
-  { cc: 'ES', city: 'Barcelona', from: '2027-01-17', to: '2027-01-18', name: 'Sant Antoni and the Tres Tombs parade', note: 'Horse-drawn parade and street fair in the Sant Antoni neighborhood.' },
-  { cc: 'ES', from: '2027-02-04', to: '2027-02-10', name: 'Carnival', note: "Parades and costumes across Spain (Cádiz has the biggest). Madrid ends it with the 'Burial of the Sardine' on Ash Wednesday, Feb 10." },
-  { cc: 'MA', from: '2027-02-08', to: '2027-03-09', name: 'Ramadan (expected)', note: 'Many cafés and restaurants close in daytime and some sights keep shorter hours. Evenings come alive after sunset (iftar). Be discreet eating and drinking in public during the day.' },
-  { cc: 'ES', from: '2027-03-15', to: '2027-03-19', city: 'Valencia', name: 'Las Fallas', note: 'Giant sculptures, fireworks and bonfires, all week.' },
-  { cc: 'ES', from: '2027-03-21', to: '2027-03-28', name: 'Semana Santa (Holy Week)', note: 'Processions in every town, biggest in Andalusia. Easter Sunday is Mar 28.' },
-  { cc: 'HR', from: '2027-03-28', to: '2027-03-29', name: 'Easter', note: 'Easter Sunday and Monday: many shops and some sights close.' },
-  { cc: 'SI', from: '2027-03-28', to: '2027-03-29', name: 'Easter', note: 'Easter Sunday and Monday: many shops close.' },
-  { cc: 'TH', from: '2027-04-13', to: '2027-04-15', name: 'Songkran (Thai New Year)', note: 'Nationwide water fights and street parties. Expect closures and packed transport; keep your phone in a waterproof pouch.' },
-  { cc: 'LA', from: '2027-04-14', to: '2027-04-16', name: 'Pi Mai (Lao New Year)', note: "Water festival, biggest and most traditional in Luang Prabang. Rooms and transport fill up, so book ahead." },
-  { cc: 'KH', from: '2027-04-14', to: '2027-04-16', name: 'Khmer New Year', note: 'Many businesses close and cities empty out as people head home.' },
-  { cc: 'VN', from: '2027-04-30', to: '2027-05-01', name: 'Reunification Day and Labour Day', note: 'Big holiday weekend with parades and fireworks in Ho Chi Minh City. Trains, buses and flights sell out.' },
-  { cc: 'PH', from: '2027-05-01', to: '2027-05-31', name: 'Flores de Mayo and Santacruzan', note: 'Flower festivals and evening processions in towns all month.' },
-  { cc: 'CN', from: '2027-05-01', to: '2027-05-05', name: 'May Day Golden Week', note: 'One of the busiest travel weeks of the year: book trains early and expect crowds.' },
+  // Spain
+  { cc: 'ES', city: 'Barcelona', from: '2027-01-15', to: '2027-01-24', name: 'Festa Major de Sant Antoni and the Tres Tombs parade', kind: 'Festival', tags: ['Local culture', 'Festivals & events'], big: true, confirm: true, note: 'Neighborhood festival with bonfires, the blessing of the animals and the horse-drawn Tres Tombs parade (usually the Saturday).' },
+  { cc: 'ES', city: 'Barcelona', weekly: true, name: 'FC Barcelona at Spotify Camp Nou', kind: 'Sports', days: [6, 0], tags: ['Sports'], note: 'Home league games most other weekends. Fixtures are set a few weeks ahead.', url: 'https://www.fcbarcelona.com/en/tickets' },
+  { cc: 'ES', city: 'Madrid', from: '2027-02-01', to: '2027-02-03', name: 'Madrid Fusión', kind: 'Food', tags: ['Food & restaurants'], note: "One of the world's big chef congresses, at IFEMA. Mostly for the trade, but the city's restaurants run special menus around it." },
+  { cc: 'ES', city: 'Madrid', from: '2027-02-06', to: '2027-02-07', name: 'Chinese New Year in Usera', kind: 'Festival', tags: ['Local culture', 'Festivals & events', 'Food & restaurants'], big: true, confirm: true, note: 'Fireworks on the 6th and a dragon and lion parade on the 7th in Pradolongo Park, plus street food in Madrid’s Chinatown. Programme out late January.' },
+  { cc: 'ES', from: '2027-02-04', to: '2027-02-10', name: 'Carnival', kind: 'Festival', tags: ['Festivals & events', 'Nightlife'], big: true, note: "Parades and costumes across Spain (Cádiz has the biggest). Madrid ends it with the 'Burial of the Sardine' on Ash Wednesday, Feb 10." },
+  { cc: 'ES', city: 'Madrid', weekly: true, name: 'Real Madrid or Atlético at home', kind: 'Sports', days: [6, 0], tags: ['Sports'], note: 'One of the two usually plays at home each weekend (Bernabéu or Metropolitano).', url: 'https://www.realmadrid.com/en-US/tickets' },
+  { cc: 'ES', city: 'Madrid', from: '2027-03-03', to: '2027-03-07', name: 'ARCOmadrid', kind: 'Culture', tags: ['Art'], note: 'Big contemporary art fair at IFEMA; public days at the end.' },
+  { cc: 'ES', city: 'Valencia', from: '2027-03-15', to: '2027-03-19', name: 'Las Fallas', kind: 'Festival', tags: ['Festivals & events'], big: true, note: 'Giant sculptures, fireworks and bonfires, all week.' },
+  { cc: 'ES', from: '2027-03-21', to: '2027-03-28', name: 'Semana Santa (Holy Week)', kind: 'Festival', tags: ['Local culture'], note: 'Processions in every town, biggest in Andalusia. Easter Sunday is Mar 28.' },
+  // Portugal
+  { cc: 'PT', city: 'Lisbon', weekly: true, name: 'Benfica or Sporting at home', kind: 'Sports', days: [6, 0], tags: ['Sports'], note: 'Lisbon’s two big clubs; one is usually at home on the weekend.', url: 'https://www.slbenfica.pt/en-us/bilhetes' },
+  { cc: 'PT', city: 'Porto', weekly: true, name: 'FC Porto at the Dragão', kind: 'Sports', days: [6, 0], tags: ['Sports'], note: 'Home league games most other weekends.', url: 'https://www.fcporto.pt/en' },
+  // Morocco
+  { cc: 'MA', from: '2027-02-08', to: '2027-03-09', name: 'Ramadan (expected)', kind: 'Festival', tags: ['Local culture'], big: true, note: 'Many cafés and restaurants close in daytime and some sights keep shorter hours. Evenings come alive after sunset (iftar). Be discreet eating and drinking in public during the day.' },
+  // Italy
+  { cc: 'IT', city: 'Rome', from: '2027-03-06', to: '2027-03-06', name: 'Six Nations rugby: Italy v France', kind: 'Sports', tags: ['Sports'], big: true, note: 'At the Stadio Olimpico, 3:10 pm. It’s your travel day to Prague, so it needs a later flight.', url: 'https://www.sixnationsrugby.com/en/m6n/fixtures' },
+  { cc: 'IT', city: 'Rome', weekly: true, name: 'Roma or Lazio at the Olimpico', kind: 'Sports', days: [6, 0], tags: ['Sports'], note: 'They share the stadium, so there’s usually a home game each weekend.', url: 'https://www.asroma.com/en/tickets' },
+  { cc: 'IT', city: 'Florence', weekly: true, name: 'Fiorentina at home', kind: 'Sports', days: [6, 0], tags: ['Sports'], note: 'Home league games most other weekends.', url: 'https://www.acffiorentina.com/en' },
+  // Central Europe and the Balkans
+  { cc: 'CZ', city: 'Prague', from: '2027-02-27', to: '2027-04-18', name: 'Matějská pouť funfair', kind: 'Festival', tags: ['Festivals & events'], confirm: true, note: 'Prague’s big spring funfair at Výstaviště: rides, lights and gingerbread hearts.' },
+  { cc: 'CZ', city: 'Prague', from: '2027-03-10', to: '2027-03-18', name: 'One World film festival', kind: 'Culture', tags: ['Art', 'Local culture'], note: 'Documentary festival in cinemas around the city, many films with English subtitles.' },
+  { cc: 'AT', city: 'Vienna', weekly: true, name: 'Standing-room tickets at the State Opera', kind: 'Culture', tags: ['Art', 'Live music', 'Museums & history'], big: true, note: 'Cheap standing places go on sale shortly before most performances. One of the best-value nights in Europe.', url: 'https://www.wiener-staatsoper.at/en/' },
+  { cc: 'HU', city: 'Budapest', from: '2027-03-15', to: '2027-03-15', name: 'National Day (1848 Revolution)', kind: 'Festival', tags: ['Local culture', 'Museums & history'], big: true, note: 'Flags and cockades everywhere, speeches and re-enactments at the National Museum, and free entry to some museums. Shops close.' },
+  { cc: 'HU', city: 'Budapest', weekly: true, name: 'Ferencváros at home', kind: 'Sports', days: [6, 0], tags: ['Sports'], note: 'Hungary’s biggest club; loud crowds and cheap tickets.', url: 'https://www.fradi.hu/en' },
+  { cc: 'HR', from: '2027-03-25', to: '2027-03-26', name: 'Za Križen procession on Hvar', kind: 'Festival', tags: ['Local culture'], big: true, note: 'An all-night Holy Thursday procession linking six villages on Hvar, on UNESCO’s list. A ferry from Split.' },
+  { cc: 'HR', city: 'Split', weekly: true, name: 'Hajduk Split at Poljud', kind: 'Sports', tags: ['Sports'], note: 'Famous fans (Torcida). Home league games most other weekends.', url: 'https://hajduk.hr/en' },
+  { cc: 'HR', from: '2027-03-28', to: '2027-03-29', name: 'Easter', kind: 'Festival', tags: ['Local culture'], note: 'Easter Sunday and Monday: many shops and some sights close.' },
+  { cc: 'SI', from: '2027-03-28', to: '2027-03-29', name: 'Easter', kind: 'Festival', tags: ['Local culture'], note: 'Easter Sunday and Monday: many shops close.' },
+  { cc: 'ME', from: '2027-03-20', to: '2027-04-15', name: 'Camellia Days around the Bay of Kotor', kind: 'Festival', tags: ['Local culture', 'Festivals & events'], confirm: true, note: 'Flower shows, concerts and small events in Kotor and Stoliv.' },
+  // Southeast Asia
+  { cc: 'TH', from: '2027-04-13', to: '2027-04-15', name: 'Songkran (Thai New Year)', kind: 'Festival', tags: ['Festivals & events', 'Nightlife', 'Local culture'], big: true, note: 'Nationwide water fights and street parties. Expect closures and packed transport; keep your phone in a waterproof pouch.' },
+  { cc: 'LA', city: 'Luang Prabang', from: '2027-04-11', to: '2027-04-20', name: 'Pi Mai in Luang Prabang', kind: 'Festival', tags: ['Festivals & events', 'Local culture'], big: true, confirm: true, note: 'The most traditional Lao New Year: sand stupas, processions, the Miss New Year parade and water blessings. Rooms fill up, so book ahead.' },
+  { cc: 'LA', from: '2027-04-14', to: '2027-04-16', name: 'Pi Mai (Lao New Year)', kind: 'Festival', tags: ['Festivals & events'], note: 'Public holiday with water festivities everywhere; transport and rooms fill up.' },
+  { cc: 'KH', from: '2027-04-14', to: '2027-04-16', name: 'Khmer New Year', kind: 'Festival', tags: ['Local culture'], note: 'Many businesses close and cities empty out as people head home.' },
+  { cc: 'VN', city: 'Hoi An', from: '2027-04-20', to: '2027-04-20', name: 'Full-moon lantern night', kind: 'Festival', tags: ['Local culture', 'Photography'], note: 'Electric lights go off in the old town and lanterns float on the river, every lunar month.' },
+  { cc: 'VN', from: '2027-04-30', to: '2027-05-01', name: 'Reunification Day and Labour Day', kind: 'Festival', tags: ['Local culture'], big: true, note: 'Big holiday weekend with parades and fireworks in Ho Chi Minh City. Trains, buses and flights sell out.' },
+  { cc: 'PH', from: '2027-05-01', to: '2027-05-31', name: 'Flores de Mayo and Santacruzan', kind: 'Festival', tags: ['Local culture', 'Festivals & events'], note: 'Flower festivals and evening processions in towns all month.' },
+  // Concerts already announced for these dates (from venue and ticket listings; check before buying)
+  { cc: 'ES', city: 'Barcelona', from: '2027-01-09', to: '2027-01-09', name: 'Carlos Ares', kind: 'Concert', genre: 'Spanish pop', where: 'Sant Jordi Club', note: 'Spanish singer-songwriter.' },
+  { cc: 'ES', city: 'Barcelona', from: '2027-01-16', to: '2027-01-16', name: 'Viva Suecia', kind: 'Concert', genre: 'Indie rock', where: 'Palau Sant Jordi', note: 'One of Spain’s biggest indie rock bands, on their new-album tour.' },
+  { cc: 'ES', city: 'Barcelona', from: '2027-01-21', to: '2027-01-21', name: 'Ferran Palau', kind: 'Concert', genre: 'Catalan pop', where: 'La Paloma', note: 'Dreamy Catalan pop in a historic old dance hall.' },
+  { cc: 'ES', city: 'Madrid', from: '2027-01-23', to: '2027-01-23', name: 'Barry B', kind: 'Concert', genre: 'Spanish hip hop', note: 'Madrid rapper, big with a young crowd.' },
+  { cc: 'ES', city: 'Madrid', from: '2027-01-26', to: '2027-01-28', name: 'TINI', kind: 'Concert', genre: 'Latin pop', where: 'Movistar Arena', note: 'Argentine pop star, three nights.' },
+  { cc: 'ES', city: 'Madrid', from: '2027-01-27', to: '2027-01-27', name: 'Los Enemigos', kind: 'Concert', genre: 'Spanish rock', note: 'Classic Madrid rock band.' },
+  { cc: 'ES', city: 'Madrid', from: '2027-01-29', to: '2027-01-29', name: 'Sidecars', kind: 'Concert', genre: 'Spanish rock', note: 'Madrid pop-rock band.' },
+  { cc: 'ES', city: 'Madrid', from: '2027-01-30', to: '2027-01-30', name: 'Carlos Ares', kind: 'Concert', genre: 'Spanish pop', note: 'Spanish singer-songwriter.' },
+  { cc: 'ES', city: 'Madrid', from: '2027-02-05', to: '2027-02-05', name: 'El Barrio', kind: 'Concert', genre: 'Flamenco pop', note: 'Flamenco-pop from Cádiz; a very Spanish night out.' },
+  { cc: 'ES', city: 'Madrid', from: '2027-02-13', to: '2027-02-13', name: 'Circoloco Madrid', kind: 'Concert', genre: 'House, techno', where: 'IFEMA', tags: ['Nightlife', 'Festivals & events'], big: true, confirm: true, note: 'The Ibiza party’s big Madrid night.' },
+  // Headline events off the route, shown as "Worth the trip" from stops within reach
+  { cc: 'IT', city: 'Venice', from: '2027-01-30', to: '2027-02-09', name: 'Carnival of Venice', kind: 'Festival', tags: ['Festivals & events', 'Photography', 'Local culture'], big: true, note: 'Masks, costumes and balls across the city; busiest on the last weekend.' },
+  { cc: 'FR', city: 'Alpe d’Huez', from: '2027-03-20', to: '2027-03-27', name: 'Tomorrowland Winter', kind: 'Concert', genre: 'EDM, house, techno', tags: ['Nightlife', 'Festivals & events', 'Nature & hikes'], big: true, note: 'The Belgian festival’s week of DJs on a ski mountain in the French Alps. Sells out early.' },
+  { cc: 'NL', city: 'Amsterdam', from: '2027-03-26', to: '2027-03-28', name: 'DGTL Amsterdam', kind: 'Concert', genre: 'Techno, house', tags: ['Nightlife', 'Festivals & events'], big: true, note: 'One of Europe’s best-known techno and house festivals, at the old NDSM shipyard.' },
+  { cc: 'TH', city: 'Bangkok', from: '2027-04-24', to: '2027-04-25', name: 'Bruno Mars: The Romantic Tour', kind: 'Concert', genre: 'Pop', where: 'Rajamangala Stadium', big: true, note: 'Two stadium nights in Bangkok.' },
+  { cc: 'PT', city: 'Porto', from: '2027-02-14', to: '2027-02-14', name: 'Mariza', kind: 'Concert', genre: 'Fado', where: 'Coliseu do Porto', big: true, note: 'The best-known fado singer alive, 9:30 pm on Valentine’s night. Tickets from about €85.' },
+  { cc: 'IT', city: 'Rome', from: '2027-03-04', to: '2027-03-05', name: 'Santa Cecilia orchestra', kind: 'Concert', genre: 'Classical', where: 'Auditorium Parco della Musica', tags: ['Art'], note: 'Rome’s great symphony orchestra in Renzo Piano’s concert halls.' },
+  { cc: 'CZ', city: 'Prague', from: '2027-03-03', to: '2027-04-13', name: 'Spectaculare festival', kind: 'Concert', genre: 'Electronic and audiovisual', tags: ['Nightlife', 'Art'], note: 'Concerts mixing music and visuals at venues around the city.' },
+  { cc: 'AT', city: 'Vienna', from: '2027-03-11', to: '2027-03-11', name: 'Vienna Symphony: The Firebird', kind: 'Concert', genre: 'Classical', where: 'Musikverein', tags: ['Art'], big: true, note: 'Stravinsky in the Golden Hall, one of the best-sounding rooms in the world. 7:30 pm.' },
+  { cc: 'AT', city: 'Vienna', from: '2027-03-12', to: '2027-03-12', name: 'Brahms Symphony No. 4', kind: 'Concert', genre: 'Classical', where: 'Konzerthaus', tags: ['Art'], note: '7:30 pm.' },
+  { cc: 'AT', city: 'Vienna', from: '2027-03-14', to: '2027-03-14', name: 'Beethoven Triple Concerto (matinee)', kind: 'Concert', genre: 'Classical', where: 'Konzerthaus', tags: ['Art'], note: '10:30 am, before you leave for Budapest.' },
+  { cc: 'TH', city: 'Bangkok', from: '2027-04-13', to: '2027-04-15', name: 'Songkran in Silom and Khao San Road', kind: 'Festival', tags: ['Festivals & events', 'Nightlife'], big: true, note: 'Bangkok’s two biggest water-fight street parties, day and night.' },
+  { cc: 'PH', city: 'Manila', from: '2027-05-15', to: '2027-05-16', name: 'Bruno Mars: The Romantic Tour', kind: 'Concert', genre: 'Pop', where: 'Philippine Arena', confirm: true, note: 'It’s your flight-home day, so this only works if you move the flight.' },
+  // Other dated things
+  { cc: 'IT', city: 'Rome', from: '2027-02-28', to: '2027-02-28', name: 'Free Sunday at the Vatican Museums', kind: 'Culture', tags: ['Museums & history', 'Art'], free: true, note: 'Free entry on the last Sunday of the month, 9 am to 2 pm (last entry 12:30). Lines are long, so go very early.' },
+  { cc: 'IT', city: 'Florence', from: '2027-02-24', to: '2027-03-07', name: 'Victor Man at Museo Novecento', kind: 'Culture', tags: ['Art'], note: 'Exhibition by the Romanian painter; closes Mar 7.' },
+  { cc: 'SI', city: 'Ljubljana', from: '2027-03-19', to: '2027-03-19', name: 'Open Kitchen (Odprta kuhna) opens', kind: 'Food', tags: ['Food & restaurants', 'Local culture'], big: true, confirm: true, note: 'Ljubljana’s Friday street-food market by the river usually opens on a Friday in mid-to-late March.' },
+  // Every week (or every night) while you're there
+  { cc: 'ES', city: 'Madrid', weekly: true, name: 'Free evenings at the Prado', kind: 'Culture', tags: ['Art', 'Museums & history'], free: true, big: true, note: 'Free for the last two hours: 6–8 pm Monday to Saturday, 5–7 pm Sunday.' },
+  { cc: 'ES', city: 'Madrid', weekly: true, name: 'Flamenco at a tablao', kind: 'Concert', genre: 'Flamenco', tags: ['Local culture'], note: 'Corral de la Morería or Las Carboneras, most nights. Book a day or two ahead.' },
+  { cc: 'ES', city: 'Madrid', weekly: true, name: 'Jazz at Café Central', kind: 'Concert', genre: 'Jazz', note: 'Live jazz every night in a small Art Deco café.' },
+  { cc: 'ES', city: 'Madrid', weekly: true, days: [0], name: 'El Rastro flea market', kind: 'Market', tags: ['Markets & shopping', 'Local culture'], free: true, note: 'Huge Sunday-morning street market in La Latina. Go before 11, then tapas nearby.' },
+  { cc: 'ES', city: 'Barcelona', weekly: true, name: 'Flamenco or jazz nights', kind: 'Concert', genre: 'Flamenco, jazz', tags: ['Local culture'], note: 'Tablao Cordobés for flamenco, Jamboree in Plaça Reial for jazz, most nights.' },
+  { cc: 'ES', city: 'Barcelona', weekly: true, days: [0], name: 'Sant Antoni Sunday market', kind: 'Market', tags: ['Markets & shopping'], free: true, note: 'Books, comics and old coins around the Sant Antoni market hall, Sunday mornings.' },
+  { cc: 'PT', city: 'Lisbon', weekly: true, name: 'Fado in Alfama', kind: 'Concert', genre: 'Fado', tags: ['Local culture'], big: true, note: 'Small taverns with live fado most nights. Try Tasca do Chico, or skip dinner-show prices and go late.' },
+  { cc: 'PT', city: 'Lisbon', weekly: true, days: [2, 6], name: 'Feira da Ladra flea market', kind: 'Market', tags: ['Markets & shopping'], free: true, note: 'Tuesday and Saturday mornings by the National Pantheon.' },
+  { cc: 'MA', city: 'Marrakech', weekly: true, name: 'Jemaa el-Fnaa after dark', kind: 'Culture', tags: ['Local culture', 'Food & restaurants'], free: true, big: true, note: 'The square fills with food stalls, musicians and storytellers every night (from after sunset in Ramadan).' },
+  { cc: 'IT', city: 'Rome', weekly: true, days: [0], name: 'Porta Portese flea market', kind: 'Market', tags: ['Markets & shopping'], free: true, note: 'Rome’s big Sunday-morning market in Trastevere.' },
+  { cc: 'IT', city: 'Rome', weekly: true, days: [3], name: 'Papal audience', kind: 'Culture', tags: ['Local culture', 'Museums & history'], free: true, note: 'Wednesday mornings in St Peter’s Square. Tickets are free but needed; ask a few weeks ahead.' },
+  { cc: 'CZ', city: 'Prague', weekly: true, name: 'Jazz at Reduta or AghaRTA', kind: 'Concert', genre: 'Jazz', note: 'Two classic cellar jazz clubs with live sets most nights.' },
+  { cc: 'CZ', city: 'Prague', weekly: true, days: [6], name: 'Náplavka farmers’ market', kind: 'Market', tags: ['Food & restaurants', 'Markets & shopping'], free: true, note: 'Saturday-morning food market on the riverbank.' },
+  { cc: 'CZ', city: 'Prague', weekly: true, days: [6, 0], name: 'Sparta or Slavia at home', kind: 'Sports', tags: ['Sports'], note: 'Prague’s two big football clubs; one is usually at home on the weekend.' },
+  { cc: 'AT', city: 'Vienna', weekly: true, days: [6], name: 'Naschmarkt flea market', kind: 'Market', tags: ['Markets & shopping'], free: true, note: 'Saturdays, at the end of the food market.' },
+  { cc: 'HU', city: 'Budapest', weekly: true, name: 'Ruin bars and live music', kind: 'Concert', genre: 'Live music', tags: ['Nightlife'], note: 'Szimpla Kert and the Jewish Quarter bars have bands and DJs most nights.' },
+  { cc: 'HU', city: 'Budapest', weekly: true, days: [0], name: 'Szimpla Sunday farmers’ market', kind: 'Market', tags: ['Food & restaurants', 'Markets & shopping'], free: true, note: 'Sunday-morning market inside the most famous ruin bar.' },
+  { cc: 'HU', city: 'Budapest', weekly: true, name: 'Hungarian State Opera', kind: 'Concert', genre: 'Opera and ballet', tags: ['Art'], note: 'One of Europe’s grandest opera houses, with cheap upper-tier seats.' },
+  { cc: 'HR', city: 'Split', weekly: true, name: 'Holy Week in Split', kind: 'Festival', tags: ['Local culture'], note: 'Processions through Diocletian’s Palace in the days before Easter (Mar 28).' },
+  // Club nights and electronic music (for the nightlife answer in your profile)
+  { cc: 'ES', city: 'Barcelona', weekly: true, days: [5, 6], name: 'Club night at Razzmatazz', kind: 'Concert', genre: 'Electronic, indie', tags: ['Nightlife'], note: 'Five rooms in an old warehouse; the big Friday and Saturday night in the city. Starts after 1 am.' },
+  { cc: 'ES', city: 'Barcelona', weekly: true, days: [5, 6], name: 'Techno at Input or Moog', kind: 'Concert', genre: 'Techno, house', tags: ['Nightlife'], note: 'Input (Montjuïc) for bigger DJs, Moog for a tiny sweaty room off the Rambla.' },
+  { cc: 'ES', city: 'Madrid', weekly: true, days: [6], name: 'Techno at Fabrik', kind: 'Concert', genre: 'Techno', tags: ['Nightlife'], note: 'Spain’s best-known techno club, outside the city in Humanes; special buses on big nights.' },
+  { cc: 'ES', city: 'Madrid', weekly: true, days: [4, 5, 6], name: 'House at Mondo Disko or Teatro Kapital', kind: 'Concert', genre: 'House, techno', tags: ['Nightlife'], note: 'Mondo for underground DJs, Kapital for seven floors of a big-night-out.' },
+  { cc: 'PT', city: 'Lisbon', weekly: true, days: [4, 5, 6], name: 'Lux Frágil', kind: 'Concert', genre: 'Electronic', tags: ['Nightlife'], big: true, note: 'One of Europe’s great clubs, on the river with a rooftop at sunrise. Thursday to Saturday.' },
+  { cc: 'IT', city: 'Rome', weekly: true, days: [5, 6], name: 'Club night in Testaccio or at Goa', kind: 'Concert', genre: 'Electronic', tags: ['Nightlife'], note: 'Testaccio’s bars and clubs; Goa for techno.' },
+  { cc: 'CZ', city: 'Prague', weekly: true, name: 'Cross Club', kind: 'Concert', genre: 'Electronic, drum and bass', tags: ['Nightlife', 'Art'], note: 'A club built out of scrap-metal sculptures, with DJs most nights.' },
+  { cc: 'AT', city: 'Vienna', weekly: true, days: [4, 5, 6], name: 'Techno at Grelle Forelle', kind: 'Concert', genre: 'Techno, house', tags: ['Nightlife'], note: 'Vienna’s best club, on the Danube Canal.' },
+  { cc: 'HU', city: 'Budapest', weekly: true, days: [5, 6], name: 'Club night at Akvárium', kind: 'Concert', genre: 'Electronic, live', tags: ['Nightlife'], note: 'Under a glass-bottomed pool in the city centre, with gigs and DJs.' },
+  { cc: 'TH', city: 'Koh Phangan', match: ['phangan', 'island', 'samui', 'koh tao'], weekly: true, name: 'Koh Phangan party nights', kind: 'Concert', genre: 'Electronic', tags: ['Nightlife'], big: true, note: 'Jungle and beach parties most nights, and the Half Moon Festival about a week either side of each full moon. Your stay misses the Full Moon Party (Apr 21).' },
+  { cc: 'TH', city: 'Bangkok', weekly: true, name: 'Muay Thai at Rajadamnern Stadium', kind: 'Sports', tags: ['Sports', 'Local culture'], big: true, note: 'The oldest Thai boxing stadium; fight nights most evenings.' },
+  { cc: 'LA', city: 'Luang Prabang', weekly: true, name: 'Night market and morning alms', kind: 'Culture', tags: ['Local culture', 'Markets & shopping', 'Photography'], free: true, note: 'Crafts market every evening on the main street. Monks collect alms at dawn: watch quietly from a distance, no flash.' },
+  { cc: 'VN', city: 'Hanoi', weekly: true, name: 'Water puppet show', kind: 'Culture', tags: ['Local culture'], note: 'Traditional puppets on water at Thang Long theatre, several shows a night.' },
+  { cc: 'VN', city: 'Hoi An', weekly: true, name: 'Night market and lantern boats', kind: 'Culture', tags: ['Local culture', 'Photography', 'Food & restaurants'], free: true, note: 'Every evening on An Hoi islet; float a paper lantern on the river.' },
+  { cc: 'KH', city: 'Siem Reap', weekly: true, name: 'Sunrise at Angkor Wat', kind: 'Culture', tags: ['Museums & history', 'Photography', 'Nature & hikes'], big: true, note: 'Be at the reflecting pools by about 5:15 am. The pass is sold at the official ticket office only.' },
+  { cc: 'KH', city: 'Siem Reap', weekly: true, name: 'Pub Street at night', kind: 'Concert', genre: 'Bars and live music', tags: ['Nightlife'], note: 'Cheap bars, street food and live bands every night.' },
+  { cc: 'VN', city: 'Hanoi', weekly: true, name: 'Ta Hien beer street', kind: 'Concert', genre: 'Street bars', tags: ['Nightlife', 'Food & restaurants'], note: 'Tiny plastic stools and fresh bia hoi in the Old Quarter, every night.' },
+  { cc: 'VN', city: 'Ho Chi Minh City', weekly: true, name: 'Bui Vien walking street', kind: 'Concert', genre: 'Bars and clubs', tags: ['Nightlife'], note: 'The city’s loudest backpacker strip, every night.' },
+  { cc: 'VN', city: 'Ho Chi Minh City', weekly: true, name: 'Ben Thanh night market', kind: 'Market', tags: ['Food & restaurants', 'Markets & shopping'], note: 'Street food stalls outside the old market hall each evening.' },
+  { cc: 'AL', city: 'Tirana', weekly: true, name: 'Blloku nights', kind: 'Concert', genre: 'Bars and clubs', tags: ['Nightlife'], note: 'Tirana’s café and bar district, busiest Thursday to Saturday.' },
+  { cc: 'KH', city: 'Siem Reap', weekly: true, name: 'Phare, the Cambodian Circus', kind: 'Show', tags: ['Art', 'Local culture'], big: true, note: 'Acrobatics and theatre by a social-enterprise school, nightly. Book a day ahead.' },
+  { cc: 'CN', from: '2027-05-01', to: '2027-05-05', name: 'May Day Golden Week', kind: 'Festival', tags: [], note: 'One of the busiest travel weeks of the year: book trains early and expect crowds.' },
 ];
 const HOLIDAY_KEY = (cc, year) => `holidays:${cc}:${year}`;
 const holidayCache = {};
@@ -2630,43 +3343,9 @@ async function loadHolidays(cc, year) {
   return list;
 }
 
-let whileThereFor = '';
-async function renderWhileThere(stop) {
-  const card = $('#discover-dates');
-  if (!stop || isIdea(stop)) { card.hidden = true; return; }
-  card.hidden = false;
-  $('#discover-dates-range').textContent = `${fmtDate(stop.arrive)} – ${fmtDate(stop.depart)}`;
-  const cc = countryCodeOf(stop);
-  const key = `${stop.id}:${stop.arrive}:${stop.depart}`;
-  whileThereFor = key;
-  const inStop = (from, to) => from <= stop.depart && to >= stop.arrive;
-  const place = `${stop.name} ${stop.guidePlace || ''}`.toLowerCase();
-  const festivals = TRIP_EVENTS.filter((e) => e.cc === cc && inStop(e.from, e.to) && (!e.city || place.includes(e.city.toLowerCase())))
-    .map((e) => ({ when: e.from === e.to ? fmtDate(e.from) : `${fmtDate(e.from)} – ${fmtDate(e.to)}`, sort: e.from, name: e.name, note: e.note, kind: 'Festival' }));
-  const draw = (holidays) => {
-    if (whileThereFor !== key) return; // another stop was picked meanwhile
-    const items = [...festivals, ...holidays].sort((a, b) => a.sort.localeCompare(b.sort));
-    $('#discover-events').innerHTML = items.length ? items.map((i) => `
-      <li class="event ${i.kind === 'Festival' ? 'fest' : 'hol'}">
-        <span class="event-when">${escapeHTML(i.when)}</span>
-        <div><div class="task-text">${escapeHTML(i.name)} <span class="event-kind">${i.kind}</span></div>
-        ${i.note ? `<div class="task-meta">${escapeHTML(i.note)}</div>` : ''}</div>
-      </li>`).join('')
-      : `<li class="empty">No festivals or public holidays we know of while you're in ${escapeHTML(stop.name)}. Try Ask Claude for local events.</li>`;
-  };
-  draw([]);
-  if (!cc) return;
-  const years = [...new Set([stop.arrive.slice(0, 4), stop.depart.slice(0, 4)])];
-  const lists = await Promise.all(years.map((y) => loadHolidays(cc, y)));
-  const holidays = lists.flat().filter((h) => h.global && h.date >= stop.arrive && h.date <= stop.depart)
-    .filter((h) => !festivals.some((f) => f.name.toLowerCase().includes(h.name.toLowerCase())))
-    .map((h) => ({ when: fmtDate(h.date), sort: h.date, name: h.name, note: `Public holiday${h.local && h.local !== h.name ? ` (${h.local})` : ''}: banks, many shops and some sights close.`, kind: 'Holiday' }));
-  draw(holidays);
-}
-
 // Opens Claude with this stop, the dates and the travel profile filled in.
 // Nothing is sent until you tap it, and notes or bookings are never included.
-function askClaudeUrl(stop) {
+function askClaudeUrl(stop, question = null) {
   if (!stop) return 'https://claude.ai/new';
   const nights = isIdea(stop) ? 0 : daysBetween(stop.arrive, stop.depart);
   const about = PROFILE_QUESTIONS.filter((q) => q.type !== 'textarea' || state.profile[q.key])
@@ -2677,6 +3356,15 @@ function askClaudeUrl(stop) {
     }).filter(Boolean);
   const where = stop.guidePlace && stop.guidePlace !== stop.name ? `${stop.guidePlace} (${stop.name}, ${stop.country})` : `${stop.name}, ${stop.country}`;
   const when = isIdea(stop) ? 'sometime on my trip (dates not set yet)' : `from ${fmtDate(stop.arrive)} to ${fmtDate(stop.depart)}, ${stop.arrive.slice(0, 4)} (${nights} night${nights === 1 ? '' : 's'})`;
+  if (question) {
+    const short = [
+      `I'm a student on a gap semester and I'll be in ${where} ${when}.`,
+      about.length ? `About me:\n${about.join('\n')}` : '',
+      question,
+      'Search the web for current information, prefer independent sources (locals, forums, official sites) over sponsored listings, and cite them.',
+    ].filter(Boolean).join('\n\n');
+    return `https://claude.ai/new?q=${encodeURIComponent(short)}`;
+  }
   const prompt = [
     `I'm a student on a gap semester and I'll be in ${where} ${when}.`,
     about.length ? `About me:\n${about.join('\n')}` : '',
@@ -3172,7 +3860,7 @@ $('#file-import').addEventListener('change', async (e) => {
     save();
     render(true);
   } catch {
-    alert("That file doesn't look like a Wanderlog backup.");
+    alert("That file doesn't look like an Open Atlas backup.");
   }
   e.target.value = '';
 });
@@ -3465,6 +4153,7 @@ async function signIn(create) {
     authDialog.close();
     await checkServer();
     await reconcile({ justSignedIn: true });
+    window.syncScrapbook?.(true);
   } catch (e) {
     showError('#auth-error', "Couldn't reach the server. Check your connection and try again.");
   }
@@ -3496,8 +4185,10 @@ $('#btn-signout').addEventListener('click', async () => {
 // ---------- sharing ----------
 
 const shareDialog = $('#share-dialog');
-const shareUrl = (token) => `${location.origin}${location.pathname}?view=${token}` +
-  (vault.key && state.shareKey ? `#k=${state.shareKey}` : '');
+const shareUrl = (token) => {
+  const keys = [vault.key && state.shareKey && `k=${state.shareKey}`, state.scrapKey && `s=${state.scrapKey}`].filter(Boolean);
+  return `${location.origin}${location.pathname}?view=${token}` + (keys.length ? `#${keys.join('&')}` : '');
+};
 
 async function renderShareDialog() {
   const isOwner = trip?.owner_id === user.id;
@@ -3802,6 +4493,7 @@ async function startSync() {
   if (user) {
     await checkServer();
     await reconcile();
+    window.syncScrapbook?.(true); // the scrapbook's backup and family copy
   }
 
   // Pick up changes made elsewhere when coming back to the app.
@@ -3874,7 +4566,17 @@ render(true);
 // it opens without a connection; your trip itself is already saved on the
 // device. Skipped on localhost so local development always loads fresh files.
 if ('serviceWorker' in navigator && window.isSecureContext && location.hostname !== 'localhost') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    // Look for a newer version whenever the app comes back into view.
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  }).catch(() => {});
+  // A new version replaced the old one: reload once so it's actually used.
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloaded || document.querySelector('dialog[open]')) return;
+    reloaded = true;
+    location.reload();
+  });
 }
 let installPrompt = null;
 window.addEventListener('beforeinstallprompt', (e) => {
@@ -3919,7 +4621,7 @@ function parseChanges(text) {
   } catch {
     throw new Error("That doesn't look like a changes block. Copy the whole thing, from the first { to the last }.");
   }
-  if (!data || typeof data !== 'object' || data['wanderlog-changes'] !== 1) throw new Error("That isn't a Wanderlog changes block.");
+  if (!data || typeof data !== 'object' || data['wanderlog-changes'] !== 1) throw new Error("That isn't an Open Atlas changes block.");
   return data;
 }
 
@@ -4083,7 +4785,7 @@ let planCheckedAt = 0;
 let planOffer = null; // { data, modified, name }
 
 function planScript(key, folderId, prefix, sheetId) {
-  return `// Wanderlog: lets your Wanderlog app read your newest plan file.
+  return `// Open Atlas: lets your Open Atlas app read your newest plan file.
 // It only reads one folder and only answers when the app sends this key.
 const KEY = ${JSON.stringify(key)};
 const FOLDER_ID = ${JSON.stringify(folderId)};
