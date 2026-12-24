@@ -599,3 +599,56 @@ dialog.sheet { padding: 0; width: min(520px, calc(100vw - 24px)); border-radius:
 .disc-photo:has(.date-badge) .tile-icon { display: none; }
 .disc-photo:not(.has-photo) .date-badge { position: static; background: none; font-size: .78rem; padding: 0; }
 .disc-photo:not(.has-photo) .date-badge b { font-size: 2rem; line-height: 1; }
+
+/* Budget top (spending over time, by country) */
+.budget-d { display: grid; gap: 12px; margin-bottom: 12px; }
+.budget-d .bd-card { margin: 0; }
+.bd-label { margin: 0; color: var(--muted); font-size: .85rem; }
+.bd-big { margin: 2px 0 8px; font-family: var(--serif); font-size: 2.1rem; line-height: 1.1; }
+.bd-note { font-family: var(--sans); font-size: .9rem; color: var(--muted); }
+.budget-d .good { color: var(--accent); }
+.budget-d .warn { color: var(--amber); }
+.bd-chart { width: 100%; height: 190px; display: block; overflow: visible; }
+.bd-chart .axis { stroke: var(--line); }
+.bd-chart .tick { font: 11px var(--sans); fill: var(--faint); }
+.bd-chart .plan { fill: none; stroke: rgba(207,227,216,.5); stroke-width: 2; stroke-dasharray: 5 5; vector-effect: non-scaling-stroke; }
+.bd-chart .spent { fill: none; stroke: var(--accent); stroke-width: 3; vector-effect: non-scaling-stroke; }
+.bd-chart .area { fill: rgba(79,174,134,.15); }
+.bd-chart .today { stroke: rgba(79,174,134,.5); stroke-dasharray: 2 4; vector-effect: non-scaling-stroke; }
+.bd-chart .dot { fill: var(--accent); }
+.bd-legend { display: flex; gap: 14px; font-size: .74rem; color: var(--faint); margin-top: 8px; flex-wrap: wrap; }
+.bd-legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+.bd-legend .k-spent { background: var(--accent); }
+.bd-legend .k-plan { background: rgba(207,227,216,.6); }
+.bd-legend .k-planbox { height: 7px; border: 1.5px solid #5f7c6f; background: none; box-sizing: border-box; }
+.bd-legend .k-over { height: 7px; background: var(--amber); }
+.bd-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
+.bd-stats div { background: #0f1613; border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; }
+.bd-stats b { display: block; font-family: var(--serif); font-weight: 400; font-size: 1.35rem; }
+.bd-stats span { font-size: .74rem; color: var(--faint); }
+.bd-head, .bd-now-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
+.bd-head h3, .bd-now-head h3 { margin: 0; font-family: var(--serif); font-weight: 400; font-size: 1.3rem; }
+.bd-bar { margin-bottom: 11px; }
+.bd-bar-top { display: flex; justify-content: space-between; font-size: .85rem; margin-bottom: 5px; gap: 10px; }
+.bd-bar-top b { font-size: .7rem; }
+.bd-bar.later .bd-bar-top > span:first-child { color: var(--faint); }
+.bd-track { position: relative; height: 10px; border-radius: 7px; background: #0f1613; }
+.bd-track i { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 7px; }
+.bd-track .plan { border: 1.5px solid #5f7c6f; box-sizing: border-box; }
+.bd-bar.later .bd-track .plan { border-color: #2f4239; }
+.bd-track .fill { background: var(--accent); }
+.bd-track .fill.over { background: var(--amber); }
+.bd-now-row { display: flex; justify-content: space-between; font-size: .9rem; }
+.bd-now-row b { font-weight: 600; }
+.bd-mini { height: 6px; border-radius: 9px; background: #0f1613; margin-top: 8px; overflow: hidden; }
+.bd-mini i { display: block; height: 100%; background: var(--accent); border-radius: 9px; }
+.bd-add { box-shadow: none !important; display: block; width: 100%; text-align: center; border-radius: 999px; padding: 13px; font-weight: 700; text-decoration: none; }
+.bd-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); font-size: .9rem; }
+.bd-head + .bd-row { border-top: 0; }
+.bd-row .muted { font-size: .78rem; }
+.bd-row b { font-weight: 600; }
+@media (min-width: 900px) { .budget-d { grid-template-columns: 1.3fr 1fr; align-items: start; } .budget-d > * { grid-column: 1; } .budget-d > .bd-country { grid-column: 2; grid-row: 1 / span 4; } }
+.sheet-details > summary { cursor: pointer; list-style: none; }
+.sheet-details > summary::-webkit-details-marker { display: none; }
+.sheet-details > summary h2::after { content: ' +'; color: var(--accent); font-family: var(--sans); font-size: 1rem; }
+.sheet-details[open] > summary h2::after { content: ' −'; }

@@ -1462,7 +1462,12 @@ function renderHome() {
   const eyebrow = $('#hero-eyebrow');
   const title = $('#trip-name');
   const sub = $('#trip-dates');
-  if (phase === 'before') {
+  if (!stops.length) {
+    // Nothing here yet: usually a new device that isn't signed in.
+    eyebrow.textContent = 'Getting started';
+    title.textContent = state.trip.name;
+    sub.textContent = user ? 'Add your first stop with the + button.' : 'Sign in with the cloud icon to load your trip, or add a first stop with +.';
+  } else if (phase === 'before') {
     const left = daysBetween(t, start);
     eyebrow.textContent = `Starts ${fmtDate(start)}${stops[0] ? ` in ${stops[0].name}` : ''}`;
     title.textContent = state.trip.name;
@@ -1518,6 +1523,7 @@ function renderHome() {
   const counts = phase === 'before'
     ? [[total, 'days'], [countries.length, plural(countries.length, 'country').replace(/^\d+ /, '').replace('countrys', 'countries')], [stops.length, 'cities']]
     : [[phase === 'after' ? total : day, `of ${total} days`], [beenCountries.size, `of ${countries.length} countries`], [beenStops.length, `of ${stops.length} cities`]];
+  $('#home-counts').hidden = !stops.length;
   $('#home-counts').innerHTML = counts.map(([n, l]) => `<div class="count"><b>${n}</b><span>${l}</span></div>`).join('');
 
   // ----- map -----
@@ -1734,6 +1740,145 @@ async function refreshRates() {
 const stopOnDay = (day) => nightMap().get(day) ?? sortedStops().find((s) => s.depart === day) ?? null;
 const expenseStop = (e) => state.stops.find((s) => s.id === e.stopId) ?? stopOnDay(e.date);
 
+// ---------- Budget top: spending over time, by country, now, recent ----------
+let budgetShowAll = false;
+function renderBudgetTop(pred, budget, spent, sheet) {
+  const el = $('#budget-d');
+  const ov = sheet?.kind === 'overview' ? sheet : null;
+  const { start, end } = state.trip;
+  const t = toISO(today());
+  const total = Math.max(1, daysBetween(start, end));
+  const before = t < start;
+  const after = t > end;
+  const ti = Math.min(total, Math.max(0, daysBetween(start, t)));
+  const sheetUrl = state.planSync?.sheet ? `https://docs.google.com/spreadsheets/d/${state.planSync.sheet}/edit` : '';
+  $('#budget-sub').textContent = ov ? `Day ${before ? 0 : ti + 1} of ${total} · from your Google Sheet` : 'An estimate from your stops and travel style, plus what you log.';
+  // The old hero and budget box: only needed without a sheet (to set a budget).
+  $('#budget-hero').hidden = true;
+  $('.budget-top .budget-card').hidden = !!ov;
+
+  // Plan pace: the estimate spread over the days, scaled to the budget.
+  // With the sheet: each place's budget is spread over the nights of the stops it
+  // covers (by name, country or leg); whole-trip lines are spread over every day.
+  const plan = new Array(total + 1).fill(0);
+  const scale = pred.total ? budget / pred.total : 1;
+  const spread = (amount, stops) => {
+    const days = [];
+    stops.forEach((st) => { const a = Math.max(0, daysBetween(start, st.arrive)); const b = Math.min(total, daysBetween(start, st.depart)); for (let i = a; i < Math.max(a + 1, b); i++) days.push(Math.min(total, i)); });
+    if (!days.length) { for (let i = 0; i < total; i++) plan[i] += amount / total; return; }
+    days.forEach((i) => { plan[i] += amount / days.length; });
+  };
+  if (ov) {
+    const stops = sortedStops();
+    const lc = (v) => str(v).trim().toLowerCase();
+    ov.places.forEach((p) => {
+      if (!p.budgeted) return;
+      const w = lc(p.where);
+      let hit = stops.filter((st) => lc(st.name) === w || lc(st.country) === w);
+      if (!hit.length && /^leg\s*\d/i.test(p.leg) && !/flight|transport|buffer|before|insurance|gear/i.test(w)) hit = stops.filter((st) => lc(st.leg).startsWith(lc(p.leg)));
+      if (!hit.length && /before/.test(w)) { plan[0] += p.budgeted; return; } // paid before you leave
+      spread(p.budgeted, hit);
+    });
+    const placed = plan.reduce((a, v) => a + v, 0);
+    if (budget > placed) for (let i = 0; i < total; i++) plan[i] += (budget - placed) / total; // buffer and anything untagged
+  } else {
+    let extra = budget;
+    pred.rows.forEach((r) => {
+      const a = Math.min(total, Math.max(0, daysBetween(start, r.stop.arrive)));
+      plan[a] += r.travel * scale; extra -= r.travel * scale;
+      for (let d = 0; d < r.nights; d++) { const i = Math.min(total, a + d); plan[i] += r.daily * scale; extra -= r.daily * scale; }
+    });
+    plan[0] += Math.max(0, extra); // one-off costs count from day one
+  }
+  for (let i = 1; i <= total; i++) plan[i] += plan[i - 1];
+
+  // What you've spent, day by day (spending without a date counts from day one).
+  const log = ov ? ov.log.map((e) => ({ date: e.date, usd: e.amount, note: e.note || e.category || 'Payment', meta: [e.category, e.where].filter(Boolean).join(' · ') }))
+    : state.money.expenses.map((e) => ({ date: e.date, usd: e.usd, note: e.note || EXPENSE_CATS[e.category], meta: [EXPENSE_CATS[e.category], expenseStop(e)?.name].filter(Boolean).join(' · ') }));
+  const daily = new Array(total + 1).fill(0);
+  let dated = 0;
+  log.forEach((e) => { if (!e.date) return; const i = Math.min(total, Math.max(0, daysBetween(start, e.date))); daily[i] += e.usd; dated += e.usd; });
+  daily[0] += Math.max(0, spent - dated);
+  const cum = []; daily.reduce((a, v, i) => (cum[i] = a + v), 0);
+
+  const planNow = before ? 0 : plan[ti];
+  const diff = spent - planNow;
+  const left = budget - spent;
+  const daysLeft = Math.max(1, daysBetween(before ? start : t, end));
+  const head = before
+    ? `<p class="bd-label">${spent ? 'Paid so far' : 'Budget'}</p><p class="bd-big">${usd(spent || budget)} <span class="bd-note">${spent ? `of ${usd(budget)}` : ''} · starts in ${plural(daysBetween(t, start), 'day')}</span></p>`
+    : `<p class="bd-label">Spent so far</p><p class="bd-big">${usd(spent)} <span class="bd-note ${diff > 0 ? 'warn' : 'good'}">${usd(Math.abs(diff))} ${diff > 0 ? 'over' : 'under'} plan</span></p>`;
+
+  // Chart
+  const W = 600, H = 230, L = 8, R = 8, T = 22, B = 30;
+  const x = (i) => L + (i / total) * (W - L - R);
+  const top = Math.max(budget, spent) * 1.04 || 1;
+  const y = (v) => H - B - (v / top) * (H - B - T);
+  const path = (arr, n) => arr.slice(0, n + 1).map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
+  const months = [];
+  for (let d = parseDate(start); toISO(d) <= end; d = addDays(d, 1)) if (d.getDate() === 1 || toISO(d) === start) months.push([daysBetween(start, toISO(d)), d.toLocaleString('en-US', { month: 'short' })]);
+  const n = before ? 0 : ti;
+  const chart = `<svg class="bd-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Spending against the plan over the trip">
+    <line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" class="axis"/>
+    ${months.filter(([d], i, a) => !i || d - a[i - 1][0] > 8).map(([d, m]) => `<text x="${x(d) + 2}" y="${H - 10}" class="tick">${m}</text>`).join('')}
+    <path d="${path(plan, total)}" class="plan"/>
+    ${before ? '' : `<path d="${path(cum, n)} L${x(n)},${H - B} L${x(0)},${H - B}Z" class="area"/><path d="${path(cum, n)}" class="spent"/>
+    <line x1="${x(n)}" x2="${x(n)}" y1="${T}" y2="${H - B}" class="today"/><circle cx="${x(n)}" cy="${y(cum[n])}" r="5" class="dot"/>`}
+  </svg>`;
+
+  // By country
+  const here = sortedStops().find((s) => stopStatus(s) === 'current');
+  const hereKeys = here ? [here.name, here.country].map((v) => v.trim().toLowerCase()) : [];
+  let rows;
+  if (ov) {
+    rows = ov.places.filter((p) => !(/not tagged/i.test(p.where) && !p.spent && !p.budgeted))
+      .map((p) => ({ name: p.where, planned: p.budgeted ?? 0, spent: p.spent || 0, now: hereKeys.includes(p.where.trim().toLowerCase()) }));
+  } else {
+    const spentBy = new Map();
+    state.money.expenses.forEach((e) => { const s = expenseStop(e); if (s) spentBy.set(s.id, (spentBy.get(s.id) || 0) + e.usd); });
+    rows = [];
+    pred.rows.forEach((r) => {
+      const last = rows.at(-1);
+      const row = last && last.country === r.stop.country.trim().toLowerCase() ? last : (rows.push({ name: r.stop.country, country: r.stop.country.trim().toLowerCase(), planned: 0, spent: 0, now: false }), rows.at(-1));
+      row.planned += r.cost * scale; row.spent += spentBy.get(r.stop.id) || 0;
+      if (here && r.stop.id === here.id) row.now = true;
+    });
+  }
+  let i0 = rows.findIndex((r) => r.now);
+  if (i0 < 0) i0 = after ? rows.length - 1 : 0;
+  const from = Math.max(0, Math.min(i0 - (i0 > 0 ? 1 : 0), rows.length - 4));
+  const shown = budgetShowAll ? rows : rows.slice(from, from + 4);
+  const mx = Math.max(1, ...rows.map((r) => Math.max(r.planned, r.spent)));
+  const bar = (r) => `<div class="bd-bar${r.spent ? '' : ' later'}"><div class="bd-bar-top"><span>${escapeHTML(r.name)}${r.now ? ' <b class="good">· NOW</b>' : ''}</span>
+    <span class="muted">${r.spent ? `${usd(r.spent)} / ` : ''}${usd(r.planned)}</span></div>
+    <div class="bd-track"><i class="plan" style="width:${(r.planned / mx) * 100}%"></i>${r.spent ? `<i class="fill${r.spent > r.planned ? ' over' : ''}" style="width:${(r.spent / mx) * 100}%"></i>` : ''}</div></div>`;
+
+  // Now
+  const nowRow = rows.find((r) => r.now);
+  const nowCard = nowRow && here ? `<section class="card bd-card"><div class="bd-now-head"><h3>Now in ${escapeHTML(nowRow.name)}</h3><span class="muted">day ${daysBetween(here.arrive, t) + 1} of ${Math.max(1, daysBetween(here.arrive, here.depart))}</span></div>
+    <div class="bd-now-row"><b>${usd(nowRow.spent)} <span class="muted">of ${usd(nowRow.planned)} planned</span></b><span class="${nowRow.spent > nowRow.planned ? 'warn' : 'good'}">${nowRow.spent > nowRow.planned ? 'Over' : 'On track'}</span></div>
+    <div class="bd-mini"><i style="width:${Math.min(100, nowRow.planned ? (nowRow.spent / nowRow.planned) * 100 : 0)}%"></i></div></section>` : '';
+
+  const recent = [...log].sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 5);
+  el.innerHTML = `
+    <section class="card bd-card">${head}${chart}
+      <div class="bd-legend"><span><i class="k-spent"></i>Spent</span><span><i class="k-plan"></i>Plan</span></div>
+      <div class="bd-stats"><div><b class="${left < 0 ? 'warn' : ''}">${usd(Math.abs(left) / daysLeft)}</b><span>a day ${left < 0 ? 'over' : 'left'}</span></div>
+        <div><b>${usd(Math.abs(left))}</b><span>${left < 0 ? 'over budget' : 'left'}</span></div>
+        <div><b>${before ? total : Math.max(0, daysBetween(t, end))}</b><span>days ${before ? 'in the trip' : 'to go'}</span></div></div>
+    </section>
+    ${rows.length ? `<section class="card bd-card bd-country"><div class="bd-head"><h3>By country</h3>${rows.length > 4 ? `<button type="button" class="link" id="bd-more">${budgetShowAll ? 'Show less' : `Show all ${rows.length}`}</button>` : ''}</div>
+      ${shown.map(bar).join('')}
+      <div class="bd-legend"><span><i class="k-spent"></i>Spent</span><span><i class="k-planbox"></i>Planned</span><span><i class="k-over"></i>Over</span></div></section>` : ''}
+    ${nowCard}
+    ${sheetUrl ? `<a class="button primary bd-add" href="${escapeHTML(sheetUrl)}" target="_blank" rel="noopener noreferrer">+ Add spending in your sheet</a>`
+      : `<button type="button" class="primary bd-add" id="bd-log">+ Log spending</button>`}
+    ${recent.length ? `<section class="card bd-card"><div class="bd-head"><h3>Recent</h3>${sheetUrl ? `<a class="link" href="${escapeHTML(sheetUrl)}" target="_blank" rel="noopener noreferrer">Open sheet</a>` : ''}</div>
+      ${recent.map((e) => `<div class="bd-row"><div>${escapeHTML(e.note)}<br><span class="muted">${escapeHTML([e.meta, e.date ? fmtDate(e.date) : ''].filter(Boolean).join(' · '))}</span></div><b>${usd(e.usd)}</b></div>`).join('')}</section>` : ''}`;
+  el.querySelector('#bd-more')?.addEventListener('click', () => { budgetShowAll = !budgetShowAll; renderBudget(); });
+  el.querySelector('#bd-log')?.addEventListener('click', () => { $('#expense-form').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#expense-form').elements.amount.focus({ preventScroll: true }); });
+}
+
 function renderBudget() {
   if (readOnly) return;
   const pred = tripEstimate();
@@ -1744,7 +1889,7 @@ function renderBudget() {
   const ov = sheet?.kind === 'overview' ? sheet.totals : null;
   const budget = ov?.budget ?? sheet?.target ?? sheet?.plannedTotal ?? money.budget ?? Math.round(pred.total);
   const spent = ov ? (ov.spent ?? 0) : sheet ? (sheet.actualTotal ?? 0) : appSpent;
-  $('#budget-stops-card').hidden = !!ov; // the sheet's own breakdown replaces the estimate by stop
+  $('#budget-stops-card').hidden = true; // the By country card at the top replaces it
   // With the sheet in charge, the app's estimate is just a comparison, and logging here is a converter.
   // With the spreadsheet connected, its numbers are the only ones shown.
   $('#budget-estimate-card').hidden = !!ov;
@@ -1752,6 +1897,8 @@ function renderBudget() {
   $('#log-title').textContent = ov ? 'Convert spending' : 'Log spending';
   $('#log-hint').hidden = !ov;
   renderSheetCard(sheet, appSpent);
+  renderBudgetTop(pred, budget, spent, sheet);
+  $('#expense-log-card').hidden = !!ov && !money.expenses.length; // the sheet is the log
   const t = toISO(today());
   const { start, end } = state.trip;
   const before = t < start;
@@ -5256,7 +5403,6 @@ function renderOverviewCard(sheet, appSpent) {
     if (!g) legs.push((g = { leg, items: [] }));
     g.items.push(row(p, i));
   });
-  const recent = [...sheet.log].reverse().slice(0, 6);
   $('#budget-sheet-table').innerHTML = `
     ${t.have != null ? `<p class="sheet-have">Money you have: <strong>${usd(t.have)}</strong>${t.beyond != null ? ` · <strong>${usd(t.beyond)}</strong> beyond the budget` : ''}</p>` : ''}
     ${legs.map((g) => `<h3 class="leg-head">${escapeHTML(g.leg)}</h3>${g.items.join('')}`).join('')}
@@ -5264,9 +5410,7 @@ function renderOverviewCard(sheet, appSpent) {
       <div class="place-row flat"><div class="place-sum"><span class="place-name">${escapeHTML(c.name)}</span>
         <span class="place-bar"><span style="width:${pct(c.spent, c.budgeted)}%"></span></span>
         <span class="place-nums">${c.spent ? usd(c.spent) : '–'} <span class="muted">of ${c.budgeted != null ? usd(c.budgeted) : '–'}</span></span></div></div>`).join('')}` : ''}
-    ${sheet.methods.some((m) => m.spent) ? `<p class="sheet-methods">Paid with: ${sheet.methods.filter((m) => m.spent).map((m) => `${escapeHTML(m.name)} ${usd(m.spent)}`).join(' · ')}</p>` : ''}
-    ${recent.length ? `<h3 class="leg-head">Latest in your Spending Log</h3><ul class="sheet-log">${recent.map((e) => `
-      <li><span>${escapeHTML(e.note || e.category || 'Payment')}<span class="muted"> · ${escapeHTML([e.date ? fmtDate(e.date) : '', e.where, e.category].filter(Boolean).join(' · '))}</span></span><strong>${usd(e.amount)}</strong></li>`).join('')}</ul>` : ''}`;
+    ${sheet.methods.some((m) => m.spent) ? `<p class="sheet-methods">Paid with: ${sheet.methods.filter((m) => m.spent).map((m) => `${escapeHTML(m.name)} ${usd(m.spent)}`).join(' · ')}</p>` : ''}`;
   $('#budget-sheet-app').hidden = !appSpent;
   $('#budget-sheet-app').textContent = appSpent
     ? `The ${usd(appSpent)} logged in the app below isn't in your sheet's totals. Copy those US$ amounts into your Spending Log so everything stays in one place.` : '';
