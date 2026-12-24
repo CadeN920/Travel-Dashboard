@@ -1462,7 +1462,12 @@ function renderHome() {
   const eyebrow = $('#hero-eyebrow');
   const title = $('#trip-name');
   const sub = $('#trip-dates');
-  if (phase === 'before') {
+  if (!stops.length) {
+    // Nothing here yet: usually a new device that isn't signed in.
+    eyebrow.textContent = 'Getting started';
+    title.textContent = state.trip.name;
+    sub.textContent = user ? 'Add your first stop with the + button.' : 'Sign in with the cloud icon to load your trip, or add a first stop with +.';
+  } else if (phase === 'before') {
     const left = daysBetween(t, start);
     eyebrow.textContent = `Starts ${fmtDate(start)}${stops[0] ? ` in ${stops[0].name}` : ''}`;
     title.textContent = state.trip.name;
@@ -1518,6 +1523,7 @@ function renderHome() {
   const counts = phase === 'before'
     ? [[total, 'days'], [countries.length, plural(countries.length, 'country').replace(/^\d+ /, '').replace('countrys', 'countries')], [stops.length, 'cities']]
     : [[phase === 'after' ? total : day, `of ${total} days`], [beenCountries.size, `of ${countries.length} countries`], [beenStops.length, `of ${stops.length} cities`]];
+  $('#home-counts').hidden = !stops.length;
   $('#home-counts').innerHTML = counts.map(([n, l]) => `<div class="count"><b>${n}</b><span>${l}</span></div>`).join('');
 
   // ----- map -----
