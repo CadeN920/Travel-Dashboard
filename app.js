@@ -1824,7 +1824,7 @@ function renderBudgetTop(pred, budget, spent, sheet) {
     <line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" class="axis"/>
     ${months.filter(([d], i, a) => !i || d - a[i - 1][0] > 8).map(([d, m]) => `<text x="${x(d) + 2}" y="${H - 10}" class="tick">${m}</text>`).join('')}
     <path d="${path(plan, total)}" class="plan"/>
-    ${before ? (spent ? `<circle cx="${x(0)}" cy="${y(spent)}" r="5" class="dot"/><text x="${x(0) + 10}" y="${y(spent) + 4}" class="tick">paid so far</text>` : '') : `<path d="${path(cum, n)} L${x(n)},${H - B} L${x(0)},${H - B}Z" class="area"/><path d="${path(cum, n)}" class="spent"/>
+    ${before ? (spent ? `<circle cx="${x(0)}" cy="${y(spent)}" r="5" class="dot"/>` : '') : `<path d="${path(cum, n)} L${x(n)},${H - B} L${x(0)},${H - B}Z" class="area"/><path d="${path(cum, n)}" class="spent"/>
     <line x1="${x(n)}" x2="${x(n)}" y1="${T}" y2="${H - B}" class="today"/><circle cx="${x(n)}" cy="${y(cum[n])}" r="5" class="dot"/>`}
   </svg>`;
 
@@ -1866,8 +1866,8 @@ function renderBudgetTop(pred, budget, spent, sheet) {
     <section class="card bd-card">${head}${chart}
       <div class="bd-legend"><span><i class="k-spent"></i>Spent</span><span><i class="k-plan"></i>Plan</span></div>
       <div class="bd-stats"><div><b>${usd(Math.abs(left))}</b><span>${left < 0 ? 'over budget' : `left · ${pctOf(left, budget)}`}</span></div>
-        <div><b class="${left < 0 ? 'warn' : ''}">${usd(Math.abs(left) / daysLeft)}</b><span>${left < 0 ? 'a day over' : 'you can spend a day'}</span></div>
-        <div><b>${before ? total : Math.max(0, daysBetween(t, end))}</b><span>${before ? `nights · ${(total / 30.44).toFixed(1)} months` : 'days to go'}</span></div></div>
+        <div><b class="${left < 0 ? 'warn' : ''}">${usd(Math.abs(left) / daysLeft)}</b><span>${left < 0 ? 'a day over' : 'a day'}</span></div>
+        <div><b>${before ? total : Math.max(0, daysBetween(t, end))}</b><span>${before ? `nights (${(total / 30.44).toFixed(1)} mo)` : 'days to go'}</span></div></div>
     </section>
     ${rows.length ? `<section class="card bd-card bd-country"><div class="bd-head"><h3>By country</h3>${rows.length > 4 ? `<button type="button" class="link" id="bd-more">${budgetShowAll ? 'Show less' : `Show all ${rows.length}`}</button>` : ''}</div>
       ${shown.map(bar).join('')}
