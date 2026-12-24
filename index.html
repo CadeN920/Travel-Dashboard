@@ -11,7 +11,7 @@
     style-src 'self' 'unsafe-inline' https://unpkg.com;
     font-src 'self';
     img-src 'self' data: blob: https:;
-    connect-src 'self' https://*.supabase.co https://nominatim.openstreetmap.org https://en.wikivoyage.org https://en.wikipedia.org https://www.wikidata.org https://query.wikidata.org https://commons.wikimedia.org https://overpass-api.de https://api.open-meteo.com https://date.nager.at https://open.er-api.com https://script.google.com https://script.googleusercontent.com;
+    connect-src 'self' https://*.supabase.co https://nominatim.openstreetmap.org https://en.wikivoyage.org https://en.wikipedia.org https://www.wikidata.org https://query.wikidata.org https://commons.wikimedia.org https://overpass-api.de https://api.open-meteo.com https://date.nager.at https://app.ticketmaster.com https://open.er-api.com https://script.google.com https://script.googleusercontent.com;
     object-src 'none'; base-uri 'self'; form-action 'self'" />
   <!-- Never tell other sites which page you came from (keeps the family link's secret private). -->
   <meta name="referrer" content="no-referrer" />
@@ -28,10 +28,10 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" />
   <!-- Fonts are served from this site (no Google Fonts request). -->
-  <link rel="stylesheet" href="fonts/fonts.css?v=27" />
-  <link rel="stylesheet" href="style.css?v=27" />
-  <link rel="stylesheet" href="atlas.css?v=27" />
-  <link rel="stylesheet" href="scrapbook.css?v=27" />
+  <link rel="stylesheet" href="fonts/fonts.css?v=28" />
+  <link rel="stylesheet" href="style.css?v=28" />
+  <link rel="stylesheet" href="atlas.css?v=28" />
+  <link rel="stylesheet" href="scrapbook.css?v=28" />
 </head>
 <body>
   <header class="topbar">
@@ -332,6 +332,7 @@
     <p id="disc-blurb" class="muted disc-blurb"></p>
     <p id="discover-status" class="empty" hidden></p>
     <ul id="discover-list" class="disc-grid"></ul>
+    <p id="disc-extra" class="disc-extra muted" hidden></p>
     <button type="button" id="discover-more" class="ghost more-btn" hidden>Show more</button>
     <details class="disc-search">
       <summary>Look up another place</summary>
@@ -875,9 +876,9 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"
           integrity="sha384-TcHRA3zBbn+Lexh5n+Oil4guNPOS3rjNDpGRAN46u/s/mB2IZ50ceC6TYDU2yvgK" crossorigin="anonymous"></script>
   <script src="config.js"></script>
-  <script src="atlas.js?v=27"></script>
-  <script src="app.js?v=27"></script>
+  <script src="atlas.js?v=28"></script>
+  <script src="app.js?v=28"></script>
   <!-- Scrapbook: self-contained; remove this tag, scrapbook.css and its nav button to leave it out. -->
-  <script src="scrapbook.js?v=27"></script>
+  <script src="scrapbook.js?v=28"></script>
 </body>
 </html>

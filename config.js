@@ -5,4 +5,8 @@
 window.WANDERLOG_CONFIG = {
   supabaseUrl: 'https://hjtizbddmpvijktbsswp.supabase.co',
   supabaseAnonKey: 'sb_publishable_ZpyFRFLthpNpOZ9O-P9DmQ_AxaHnAV8',
+  // Optional: live concerts, games and shows in Discover > Don't miss.
+  // Free "Consumer Key" from developer.ticketmaster.com (My Apps). Like the key
+  // above it's meant to be public; only a city's location and your dates are sent.
+  ticketmasterKey: '',
 };

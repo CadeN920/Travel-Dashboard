@@ -2450,12 +2450,20 @@ function discSubtabs(tab, ranked, stop) {
     ];
   }
   if (tab === 'dont') {
-    const ev = discover.events.map((e) => ({ l: e, reasons: [], score: 0, event: true }));
+    const t = toISO(today());
+    const ev = discover.events.filter((e) => e.weekly || (e.to || e.sort) >= t) // nothing that's already over
+      .map((e) => ({ l: e, ...eventScore(e), event: true }));
     const markets = items((l) => MARKET_RE.test(l.name) || (l.type === 'buy' && MARKET_RE.test(l.content || ''))).slice(0, 12);
+    const forYou = ev.filter((x) => x.score >= 2).sort((a, b) => b.score - a.score || a.l.sort.localeCompare(b.l.sort));
+    const of = (...kinds) => ev.filter((x) => kinds.includes(x.l.kind));
     return [
+      ...(forYou.length ? [['you', 'For you', forYou]] : []),
       ['all', 'All', [...ev, ...markets.slice(0, 4)]],
-      ['fest', 'Festivals', ev.filter((x) => x.l.kind === 'Festival')],
-      ['hol', 'Holidays', ev.filter((x) => x.l.kind === 'Holiday')],
+      ['fest', 'Festivals', of('Festival')],
+      ['music', 'Concerts', of('Concert')],
+      ['sport', 'Sports', of('Sports')],
+      ['culture', 'Culture', of('Culture', 'Show', 'Food', 'Event')],
+      ['hol', 'Holidays', of('Holiday')],
       ['market', 'Markets', markets],
     ];
   }
@@ -2473,13 +2481,13 @@ function discSubtabs(tab, ranked, stop) {
   ];
 }
 
-const TILE_ICON = { see: 'pin', do: 'ticket', eat: 'stay', drink: 'users', buy: 'ticket', trip: 'train', Festival: 'users', Holiday: 'alert' };
+const TILE_ICON = { see: 'pin', do: 'ticket', eat: 'stay', drink: 'users', buy: 'ticket', trip: 'train', Festival: 'users', Holiday: 'alert', Concert: 'ticket', Sports: 'ticket', Show: 'ticket', Event: 'ticket', Culture: 'pin', Food: 'stay' };
 const typeLabel = (x) => x.event ? x.l.kind : x.trip ? 'Day trip' : (x.l.content || '').split(' · ')[0] && x.l.origins?.[0] === 'OpenStreetMap'
   ? (x.l.content || '').split(' · ')[0] : ({ see: 'Sight', do: 'Activity', eat: 'Food', drink: 'Drinks', buy: 'Shopping' }[x.l.type] || 'Place');
 
 function cardFacts(x) {
   const l = x.l;
-  if (x.event) return [l.when];
+  if (x.event) return [l.when, l.confirm ? 'Dates to confirm' : l.where || l.price].filter(Boolean);
   if (x.trip) return [];
   const facts = [];
   if (x.km != null) facts.push(x.km < 1 ? `${Math.round(x.km * 1000 / 50) * 50} m` : `${x.km.toFixed(1)} km`);
@@ -2534,7 +2542,7 @@ function renderDiscover() {
   }
   const items = subs.find(([k]) => k === discover.sub)[2];
   status.hidden = items.length > 0;
-  status.textContent = discover.tab === 'dont' ? `Nothing dated found for ${stop.name} during your stay yet. Try Ask Claude for concerts and events.`
+  status.textContent = discover.tab === 'dont' ? `Nothing of this kind found for ${stop.name} during your stay yet. Try the links below or Ask Claude.`
     : discover.tab === 'trips' ? `No day trips listed for ${discover.place}. Ask Claude for ideas.`
     : discover.sub === 'saved' ? 'Tap the bookmark on anything to save it here.'
     : discover.error || 'Nothing here yet. Try another tab.';
@@ -2542,8 +2550,15 @@ function renderDiscover() {
 
   // Must see: the top three that more than one source (or the travel guide) backs.
   const top = new Set(discover.tab === 'any' ? ranked.filter(({ l }) => (l.origins || []).length > 1 || (l.origins || []).includes('Wikivoyage')).slice(0, 3).map(({ l }) => l.name) : []);
-  items.slice(0, discover.shown).forEach((x, i) => list.appendChild(discCard(x, stop, top.has(x.l.name) || (x.l.origins || []).length > 2, discover.sub === 'top' ? i + 1 : 0)));
+  items.slice(0, discover.shown).forEach((x, i) => list.appendChild(discCard(x, stop, x.event ? !!x.l.big : top.has(x.l.name) || (x.l.origins || []).length > 2, discover.sub === 'top' ? i + 1 : 0)));
   $('#disc-blurb').textContent = discBlurb(stop, items.length);
+  // Concerts beyond what's listed here: a search link (opens Songkick; nothing is sent from the app).
+  const extra = $('#disc-extra');
+  extra.hidden = discover.tab !== 'dont';
+  if (!extra.hidden) {
+    const city = guidePlaceFor(stop) || stop.name;
+    extra.innerHTML = `More gigs in ${escapeHTML(city)}: <a href="https://www.songkick.com/search?query=${encodeURIComponent(city)}&amp;type=locations" target="_blank" rel="noopener noreferrer">search Songkick</a>.`;
+  }
   $('#discover-more').hidden = items.length <= discover.shown;
   $('#discover-source').href = `https://en.wikivoyage.org/wiki/${encodeURIComponent((discover.title || discover.place).replace(/ /g, '_'))}`;
   loadCardPhotos();
@@ -2551,7 +2566,10 @@ function renderDiscover() {
 
 function discBlurb(stop, n) {
   const city = discover.place || stop.name;
-  if (discover.tab === 'dont') return `Only happening while you're in ${city}, soonest first. Concerts and games will show here once ticket listings are connected.`;
+  if (discover.tab === 'dont') {
+    if (discover.sub === 'you') return `What's on while you're in ${city}, picked from your travel profile.`;
+    return `Only happening while you're in ${city}, soonest first.`;
+  }
   if (discover.tab === 'trips') return `Places worth a day out from ${city}. Tap one to see its guide.`;
   if (discover.tab === 'near') return `Within a short walk of central ${city}, closest first.`;
   if (discover.sub === 'top') return `If you only do ten things in ${city}. Mixed types, ranked for you.`;
@@ -2570,9 +2588,9 @@ function discCard(x, stop, mustSee, rank = 0) {
   const facts = cardFacts(x);
   const kindIcon = TILE_ICON[x.event ? l.kind : l.type] || 'pin';
   li.innerHTML = `
-    <div class="disc-photo photo t-${escapeHTML(x.event ? l.kind : l.type || 'see')}"${hasWikiPhoto(x) ? ` data-wiki="${escapeHTML(l.wikiTitle || l.name)}"` : ''}><img alt="" /><span class="tile-icon">${icon(kindIcon)}</span>${rank ? `<span class="rank">#${rank}</span>` : ''}${x.event ? `<span class="date-badge">${escapeHTML(parseDate(l.sort).toLocaleDateString(undefined, { month: 'short' }))}<b>${parseDate(l.sort).getDate()}</b></span>` : ''}</div>
+    <div class="disc-photo photo t-${escapeHTML(x.event ? l.kind : l.type || 'see')}"${hasWikiPhoto(x) ? ` data-wiki="${escapeHTML(l.wikiTitle || l.name)}"` : ''}><img alt="" /><span class="tile-icon">${icon(kindIcon)}</span>${rank ? `<span class="rank">#${rank}</span>` : ''}${x.event && !l.weekly ? `<span class="date-badge">${escapeHTML(parseDate(l.sort).toLocaleDateString(undefined, { month: 'short' }))}<b>${parseDate(l.sort).getDate()}</b></span>` : ''}</div>
     <div class="disc-body">
-      <p class="disc-type">${mustSee ? '<span class="must-tag">Must see</span>' : ''}${escapeHTML(typeLabel(x))}</p>
+      <p class="disc-type">${mustSee ? `<span class="must-tag">${x.event ? 'Headline' : 'Must see'}</span>` : ''}${escapeHTML(typeLabel(x))}</p>
       <h3 class="disc-name">${escapeHTML(l.name)}</h3>
       ${l.content || l.note ? `<p class="disc-line">${escapeHTML(oneLine(l.note || l.content))}</p>` : ''}
       ${facts.length ? `<p class="disc-facts">${facts.map(escapeHTML).join('<span>·</span>')}</p>` : ''}
@@ -2582,7 +2600,7 @@ function discCard(x, stop, mustSee, rank = 0) {
   li.querySelector('.bookmark')?.addEventListener('click', (e) => { e.stopPropagation(); toggleSaved(l); });
   li.addEventListener('click', () => {
     if (x.trip) { discover.tab = 'any'; discover.sub = 'top'; $('#discover-place').value = l.page; loadDiscover(l.page); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
-    if (!x.event) openPlace(x, stop);
+    openPlace(x, stop);
   });
   // Swipe left: Not for me.
   if (!x.event && !x.trip && x.saved !== true) {
@@ -2630,13 +2648,16 @@ async function loadCardPhotos() {
 // The full sheet for one place.
 const placeDialog = $('#place-dialog');
 let placeOpen = null;
+let placeOpenEvent = null;
 function openPlace(x, stop) {
   const l = x.l;
   placeOpen = l;
-  $('#place-type').textContent = [typeLabel(x), (l.origins || []).join(' · ')].filter(Boolean).join(' · ');
+  $('#place-type').textContent = [typeLabel(x), l.source || (l.origins || []).join(' · ')].filter(Boolean).join(' · ');
+  placeOpenEvent = x.event ? x : null;
   $('#place-name').textContent = l.name;
-  $('#place-text').textContent = l.content || '';
+  $('#place-text').textContent = l.content || l.note || '';
   $('#place-facts').innerHTML = [
+    x.event && ['When', l.confirm ? `${l.when} (dates to confirm)` : l.when], l.where && ['Where', l.where.replace(/^In /, '')],
     l.hours && ['Hours', l.hours], l.price && ['Price', l.price], l.address && ['Address', l.address],
     x.km != null && ['From the centre', `${x.km.toFixed(1)} km`], x.reasons?.length && ['Why it’s here', x.reasons.join(', ')],
   ].filter(Boolean).map(([k, v]) => `<div><span class="k">${k}</span><span>${escapeHTML(String(v))}</span></div>`).join('');
@@ -2646,10 +2667,15 @@ function openPlace(x, stop) {
   $('#place-map').href = mapsLink(l, discover.place);
   $('#place-web').hidden = !l.url;
   if (l.url) $('#place-web').href = l.url;
-  $('#place-ask').href = askClaudeUrl(stop, `Tell me about ${l.name} in ${discover.place}: is it worth it, the best time to go, how long to spend, and anything to know before going.`);
+  $('#place-web').textContent = x.event && ['Concert', 'Sports', 'Show', 'Event'].includes(l.kind) ? 'Tickets' : 'Website';
+  $('#place-save').hidden = !!x.event;
+  $('#place-hide').hidden = !!x.event;
+  $('#place-ask').href = askClaudeUrl(stop, x.event
+    ? `Tell me about ${l.name} in ${discover.place} (${l.when}): is it worth it, how to get tickets or a good spot, what it costs, and anything to know before going.`
+    : `Tell me about ${l.name} in ${discover.place}: is it worth it, the best time to go, how long to spend, and anything to know before going.`);
   const box = placeDialog.querySelector('.city-photo');
   box.classList.remove('has-photo');
-  box.querySelector('.tile-icon').innerHTML = icon(TILE_ICON[l.type] || 'pin');
+  box.querySelector('.tile-icon').innerHTML = icon(TILE_ICON[x.event ? l.kind : l.type] || 'pin');
   const img = box.querySelector('img');
   img.removeAttribute('src');
   if (hasWikiPhoto(x)) {
@@ -2670,7 +2696,9 @@ $('#place-hide').addEventListener('click', () => { const l = placeOpen; placeDia
 $('#place-todo').addEventListener('click', () => {
   const l = placeOpen;
   if (!l) return;
-  state.todos.push({ id: uid(), text: `Go to ${l.name}`, due: '', stopId: discover.stopId, done: false });
+  const ev = placeOpenEvent?.l === l ? l : null;
+  const day = ev && !ev.weekly && isDayStr(ev.from || ev.sort) ? (ev.from || ev.sort) : '';
+  state.todos.push({ id: uid(), text: ev && ev.url ? `Get tickets: ${l.name}` : `Go to ${l.name}`, due: day, stopId: discover.stopId, done: false });
   save();
   render();
   placeDialog.close();
@@ -2688,8 +2716,11 @@ function toast(text, action, fn) {
   toast.timer = setTimeout(() => { el.hidden = true; }, 4500);
 }
 
-// Dated things during the stay: festivals from the trip list, then public holidays.
+// Dated things during the stay: the researched trip list, live concert and
+// sports listings (Ticketmaster, when a key is set in config.js), then public holidays.
 let eventsFor = '';
+const fmtRange = (from, to) => (from === to ? fmtDate(from)
+  : from.slice(0, 7) === to.slice(0, 7) ? `${fmtDate(from)}–${parseDate(to).getDate()}` : `${fmtDate(from)} – ${fmtDate(to)}`);
 async function loadEvents(stop) {
   const key = `${stop.id}:${stop.arrive}:${stop.depart}`;
   if (eventsFor === key) return;
@@ -2699,19 +2730,98 @@ async function loadEvents(stop) {
   const cc = countryCodeOf(stop);
   const inStop = (from, to) => from <= stop.depart && to >= stop.arrive;
   const place = `${stop.name} ${stop.guidePlace || ''}`.toLowerCase();
-  const festivals = TRIP_EVENTS.filter((e) => e.cc === cc && inStop(e.from, e.to) && (!e.city || place.includes(e.city.toLowerCase())))
-    .map((e) => ({ when: e.from === e.to ? fmtDate(e.from) : `${fmtDate(e.from)} – ${fmtDate(e.to)}`, sort: e.from, name: e.name, note: e.note, kind: 'Festival', type: 'Festival' }));
-  discover.events = festivals;
-  if (cc) {
-    const years = [...new Set([stop.arrive.slice(0, 4), stop.depart.slice(0, 4)])];
-    const lists = await Promise.all(years.map((y) => loadHolidays(cc, y)));
-    if (eventsFor !== key) return;
-    const holidays = lists.flat().filter((h) => h.global && h.date >= stop.arrive && h.date <= stop.depart)
-      .filter((h) => !festivals.some((f) => f.name.toLowerCase().includes(h.name.toLowerCase())))
-      .map((h) => ({ when: fmtDate(h.date), sort: h.date, name: h.name, note: `Public holiday${h.local && h.local !== h.name ? ` (${h.local})` : ''}: banks, many shops and some sights close.`, kind: 'Holiday', type: 'Holiday' }));
-    discover.events = [...festivals, ...holidays].sort((a, b) => a.sort.localeCompare(b.sort));
-  }
+  // A stop named after its country ("Italy") covers all of that country's cities.
+  const countryStop = stop.name.trim().toLowerCase() === (stop.country || '').trim().toLowerCase();
+  const cityOk = (e) => !e.city || place.includes(e.city.toLowerCase()) || countryStop;
+  const curated = TRIP_EVENTS.filter((e) => e.cc === cc && cityOk(e) && (e.weekly || inStop(e.from, e.to)))
+    .map((e) => {
+      const from = e.weekly ? stop.arrive : e.from;
+      const where = e.city && countryStop ? `In ${e.city}` : '';
+      return {
+        ...e, kind: e.kind || 'Festival', type: e.kind || 'Festival', sort: e.weekly ? `${stop.arrive}~` : from,
+        when: e.weekly ? 'Most weekends' : fmtRange(e.from, e.to), where,
+      };
+    });
+  discover.events = curated;
+  const [ticketed, holidays] = await Promise.all([loadTicketed(stop), cc ? loadStayHolidays(stop, cc) : []]);
+  if (eventsFor !== key) return;
+  const dupe = (h) => curated.some((f) => f.name.toLowerCase().includes(h.name.toLowerCase()) || h.name.toLowerCase().includes(f.name.toLowerCase().split(' (')[0]));
+  discover.events = [...curated, ...ticketed, ...holidays.filter((h) => !dupe(h))].sort((a, b) => a.sort.localeCompare(b.sort));
   if (!$('#view-discover').hidden) renderDiscover();
+}
+
+async function loadStayHolidays(stop, cc) {
+  const years = [...new Set([stop.arrive.slice(0, 4), stop.depart.slice(0, 4)])];
+  const lists = await Promise.all(years.map((y) => loadHolidays(cc, y)));
+  return lists.flat().filter((h) => h.global && h.date >= stop.arrive && h.date <= stop.depart)
+    .map((h) => ({ when: fmtDate(h.date), sort: h.date, name: h.name, note: `Public holiday${h.local && h.local !== h.name ? ` (${h.local})` : ''}: banks, many shops and some sights close.`, kind: 'Holiday', type: 'Holiday' }));
+}
+
+// Concerts, games and shows near the stop during the stay, from Ticketmaster's
+// free Discovery API. Only the place and dates are sent; cached for 12 hours.
+async function loadTicketed(stop) {
+  const apiKey = str((window.WANDERLOG_CONFIG || {}).ticketmasterKey).trim();
+  if (!apiKey || !stop.lat || !stop.lng) return [];
+  const cacheKey = `tm:${stop.lat.toFixed(2)},${stop.lng.toFixed(2)}:${stop.arrive}:${stop.depart}`;
+  try {
+    const cached = JSON.parse(localStorage.getItem(cacheKey) || 'null');
+    if (cached && Date.now() - cached.at < 12 * 3600000) return cached.list;
+  } catch { /* no cache */ }
+  const params = new URLSearchParams({
+    apikey: apiKey, latlong: `${stop.lat.toFixed(4)},${stop.lng.toFixed(4)}`, radius: '30', unit: 'km',
+    startDateTime: `${stop.arrive}T00:00:00Z`, endDateTime: `${stop.depart}T23:59:59Z`, size: '100', sort: 'date,asc', locale: '*',
+  });
+  let data;
+  try {
+    const res = await fetch(`https://app.ticketmaster.com/discovery/v2/events.json?${params}`, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+    if (!res.ok) return [];
+    data = await res.json();
+  } catch { return []; } // offline: try again later
+  const seen = new Set();
+  const list = (data?._embedded?.events || []).map((ev) => {
+    const date = ev?.dates?.start?.localDate;
+    if (!isDayStr(date) || date < stop.arrive || date > stop.depart) return null;
+    const name = str(ev.name).slice(0, 120);
+    const k = `${name.toLowerCase()}|${date}`; // the same show is often listed once per ticket type
+    if (!name || seen.has(k)) return null;
+    seen.add(k);
+    const c = (ev.classifications || [])[0] || {};
+    const seg = str(c.segment?.name);
+    const genre = [c.genre?.name, c.subGenre?.name].map(str).find((g) => g && g !== 'Undefined' && g !== 'Other') || '';
+    const kind = seg === 'Music' ? 'Concert' : seg === 'Sports' ? 'Sports' : seg === 'Arts & Theatre' ? 'Show' : 'Event';
+    const venue = str(ev._embedded?.venues?.[0]?.name).slice(0, 80);
+    const time = str(ev.dates.start.localTime).slice(0, 5);
+    const p = (ev.priceRanges || [])[0];
+    const price = p && Number.isFinite(p.min) ? `From ${Math.round(p.min)} ${str(p.currency)}`.trim() : '';
+    const url = /^https:\/\/[^\s"]+$/.test(str(ev.url)) ? ev.url : '';
+    return {
+      kind, type: kind, name, sort: date, when: `${fmtDate(date)}${time ? `, ${time}` : ''}`, genre, price, url,
+      note: [genre, venue && `at ${venue}`].filter(Boolean).join(' ') || 'Tickets on Ticketmaster.',
+      where: venue, source: 'Ticketmaster',
+      tags: kind === 'Concert' ? ['Live music'] : kind === 'Sports' ? ['Sports'] : kind === 'Show' ? ['Art', 'Local culture'] : [],
+    };
+  }).filter(Boolean).slice(0, 60);
+  try { localStorage.setItem(cacheKey, JSON.stringify({ at: Date.now(), list })); } catch { /* storage full */ }
+  return list;
+}
+
+// How well an event suits the travel profile (for "For you").
+const EVENT_INTERESTS = {
+  Concert: ['Live music'], Sports: ['Sports'], Festival: ['Festivals & events'], Food: ['Food & restaurants'],
+  Culture: ['Art', 'Museums & history'], Show: ['Art'],
+};
+function eventScore(e, profile = state.profile || {}) {
+  const want = profile.interests || [];
+  const reasons = [...new Set([...(EVENT_INTERESTS[e.kind] || []), ...(e.tags || [])])].filter((t) => want.includes(t));
+  let score = reasons.length * 2 + (e.big ? 1 : 0);
+  if (e.kind === 'Concert' && profile.nightlife === 'Bars and live music') score += 1;
+  if (e.kind === 'Concert' && profile.nightlife === 'Clubs and late nights' && /electronic|dance|house|techno/i.test(`${e.genre} ${e.note}`)) {
+    score += 2; reasons.push('Your nightlife');
+  }
+  if (e.kind === 'Concert' && profile.nightlife === 'Not really my thing' && !want.includes('Live music')) score -= 1;
+  if (/crowd/i.test(profile.avoid || '') && e.big && e.kind === 'Festival') score -= 1;
+  if (e.kind === 'Holiday') score = 0;
+  return { score, reasons };
 }
 
 async function loadDiscover(place) {
@@ -3023,20 +3133,51 @@ function parseGoNext(text = '') {
 
 // Festivals and other dates worth planning around, for this trip's route and
 // beyond. Dates marked "expected" follow the moon and can shift by a day or two.
+// Dated things worth planning around, researched for this trip's stops and
+// dates. kind: Festival, Concert, Sports, Food, Culture. tags: travel-profile
+// interests it suits (for "For you"). confirm: organisers hadn't published
+// final dates yet. big: a headline event. weekly: happens most weeks of a stay
+// (clubs' home games, nightly shows), so it's shown for the whole stay.
 const TRIP_EVENTS = [
-  { cc: 'ES', city: 'Barcelona', from: '2027-01-17', to: '2027-01-18', name: 'Sant Antoni and the Tres Tombs parade', note: 'Horse-drawn parade and street fair in the Sant Antoni neighborhood.' },
-  { cc: 'ES', from: '2027-02-04', to: '2027-02-10', name: 'Carnival', note: "Parades and costumes across Spain (Cádiz has the biggest). Madrid ends it with the 'Burial of the Sardine' on Ash Wednesday, Feb 10." },
-  { cc: 'MA', from: '2027-02-08', to: '2027-03-09', name: 'Ramadan (expected)', note: 'Many cafés and restaurants close in daytime and some sights keep shorter hours. Evenings come alive after sunset (iftar). Be discreet eating and drinking in public during the day.' },
-  { cc: 'ES', from: '2027-03-15', to: '2027-03-19', city: 'Valencia', name: 'Las Fallas', note: 'Giant sculptures, fireworks and bonfires, all week.' },
-  { cc: 'ES', from: '2027-03-21', to: '2027-03-28', name: 'Semana Santa (Holy Week)', note: 'Processions in every town, biggest in Andalusia. Easter Sunday is Mar 28.' },
-  { cc: 'HR', from: '2027-03-28', to: '2027-03-29', name: 'Easter', note: 'Easter Sunday and Monday: many shops and some sights close.' },
-  { cc: 'SI', from: '2027-03-28', to: '2027-03-29', name: 'Easter', note: 'Easter Sunday and Monday: many shops close.' },
-  { cc: 'TH', from: '2027-04-13', to: '2027-04-15', name: 'Songkran (Thai New Year)', note: 'Nationwide water fights and street parties. Expect closures and packed transport; keep your phone in a waterproof pouch.' },
-  { cc: 'LA', from: '2027-04-14', to: '2027-04-16', name: 'Pi Mai (Lao New Year)', note: "Water festival, biggest and most traditional in Luang Prabang. Rooms and transport fill up, so book ahead." },
-  { cc: 'KH', from: '2027-04-14', to: '2027-04-16', name: 'Khmer New Year', note: 'Many businesses close and cities empty out as people head home.' },
-  { cc: 'VN', from: '2027-04-30', to: '2027-05-01', name: 'Reunification Day and Labour Day', note: 'Big holiday weekend with parades and fireworks in Ho Chi Minh City. Trains, buses and flights sell out.' },
-  { cc: 'PH', from: '2027-05-01', to: '2027-05-31', name: 'Flores de Mayo and Santacruzan', note: 'Flower festivals and evening processions in towns all month.' },
-  { cc: 'CN', from: '2027-05-01', to: '2027-05-05', name: 'May Day Golden Week', note: 'One of the busiest travel weeks of the year: book trains early and expect crowds.' },
+  // Spain
+  { cc: 'ES', city: 'Barcelona', from: '2027-01-15', to: '2027-01-24', name: 'Festa Major de Sant Antoni and the Tres Tombs parade', kind: 'Festival', tags: ['Local culture', 'Festivals & events'], big: true, confirm: true, note: 'Neighborhood festival with bonfires, the blessing of the animals and the horse-drawn Tres Tombs parade (usually the Saturday).' },
+  { cc: 'ES', city: 'Barcelona', weekly: true, name: 'FC Barcelona at Spotify Camp Nou', kind: 'Sports', tags: ['Sports'], note: 'Home league games most other weekends. Fixtures are set a few weeks ahead.', url: 'https://www.fcbarcelona.com/en/tickets' },
+  { cc: 'ES', city: 'Madrid', from: '2027-02-01', to: '2027-02-03', name: 'Madrid Fusión', kind: 'Food', tags: ['Food & restaurants'], note: "One of the world's big chef congresses, at IFEMA. Mostly for the trade, but the city's restaurants run special menus around it." },
+  { cc: 'ES', city: 'Madrid', from: '2027-02-06', to: '2027-02-07', name: 'Chinese New Year in Usera', kind: 'Festival', tags: ['Local culture', 'Festivals & events', 'Food & restaurants'], big: true, confirm: true, note: 'Fireworks on the 6th and a dragon and lion parade on the 7th in Pradolongo Park, plus street food in Madrid’s Chinatown. Programme out late January.' },
+  { cc: 'ES', from: '2027-02-04', to: '2027-02-10', name: 'Carnival', kind: 'Festival', tags: ['Festivals & events', 'Nightlife'], big: true, note: "Parades and costumes across Spain (Cádiz has the biggest). Madrid ends it with the 'Burial of the Sardine' on Ash Wednesday, Feb 10." },
+  { cc: 'ES', city: 'Madrid', weekly: true, name: 'Real Madrid or Atlético at home', kind: 'Sports', tags: ['Sports'], note: 'One of the two usually plays at home each weekend (Bernabéu or Metropolitano).', url: 'https://www.realmadrid.com/en-US/tickets' },
+  { cc: 'ES', city: 'Madrid', from: '2027-03-03', to: '2027-03-07', name: 'ARCOmadrid', kind: 'Culture', tags: ['Art'], note: 'Big contemporary art fair at IFEMA; public days at the end.' },
+  { cc: 'ES', city: 'Valencia', from: '2027-03-15', to: '2027-03-19', name: 'Las Fallas', kind: 'Festival', tags: ['Festivals & events'], big: true, note: 'Giant sculptures, fireworks and bonfires, all week.' },
+  { cc: 'ES', from: '2027-03-21', to: '2027-03-28', name: 'Semana Santa (Holy Week)', kind: 'Festival', tags: ['Local culture'], note: 'Processions in every town, biggest in Andalusia. Easter Sunday is Mar 28.' },
+  // Portugal
+  { cc: 'PT', city: 'Lisbon', weekly: true, name: 'Benfica or Sporting at home', kind: 'Sports', tags: ['Sports'], note: 'Lisbon’s two big clubs; one is usually at home on the weekend.', url: 'https://www.slbenfica.pt/en-us/bilhetes' },
+  { cc: 'PT', city: 'Porto', weekly: true, name: 'FC Porto at the Dragão', kind: 'Sports', tags: ['Sports'], note: 'Home league games most other weekends.', url: 'https://www.fcporto.pt/en' },
+  // Morocco
+  { cc: 'MA', from: '2027-02-08', to: '2027-03-09', name: 'Ramadan (expected)', kind: 'Festival', tags: ['Local culture'], big: true, note: 'Many cafés and restaurants close in daytime and some sights keep shorter hours. Evenings come alive after sunset (iftar). Be discreet eating and drinking in public during the day.' },
+  // Italy
+  { cc: 'IT', city: 'Rome', from: '2027-03-06', to: '2027-03-06', name: 'Six Nations rugby: Italy v France', kind: 'Sports', tags: ['Sports'], big: true, note: 'At the Stadio Olimpico, 3:10 pm. It’s your travel day to Prague, so it needs a later flight.', url: 'https://www.sixnationsrugby.com/en/m6n/fixtures' },
+  { cc: 'IT', city: 'Rome', weekly: true, name: 'Roma or Lazio at the Olimpico', kind: 'Sports', tags: ['Sports'], note: 'They share the stadium, so there’s usually a home game each weekend.', url: 'https://www.asroma.com/en/tickets' },
+  { cc: 'IT', city: 'Florence', weekly: true, name: 'Fiorentina at home', kind: 'Sports', tags: ['Sports'], note: 'Home league games most other weekends.', url: 'https://www.acffiorentina.com/en' },
+  // Central Europe and the Balkans
+  { cc: 'CZ', city: 'Prague', from: '2027-02-27', to: '2027-04-18', name: 'Matějská pouť funfair', kind: 'Festival', tags: ['Festivals & events'], confirm: true, note: 'Prague’s big spring funfair at Výstaviště: rides, lights and gingerbread hearts.' },
+  { cc: 'CZ', city: 'Prague', from: '2027-03-10', to: '2027-03-18', name: 'One World film festival', kind: 'Culture', tags: ['Art', 'Local culture'], note: 'Documentary festival in cinemas around the city, many films with English subtitles.' },
+  { cc: 'AT', city: 'Vienna', weekly: true, name: 'Standing-room tickets at the State Opera', kind: 'Culture', tags: ['Art', 'Live music', 'Museums & history'], big: true, note: 'Cheap standing places go on sale shortly before most performances. One of the best-value nights in Europe.', url: 'https://www.wiener-staatsoper.at/en/' },
+  { cc: 'HU', city: 'Budapest', from: '2027-03-15', to: '2027-03-15', name: 'National Day (1848 Revolution)', kind: 'Festival', tags: ['Local culture', 'Museums & history'], big: true, note: 'Flags and cockades everywhere, speeches and re-enactments at the National Museum, and free entry to some museums. Shops close.' },
+  { cc: 'HU', city: 'Budapest', weekly: true, name: 'Ferencváros at home', kind: 'Sports', tags: ['Sports'], note: 'Hungary’s biggest club; loud crowds and cheap tickets.', url: 'https://www.fradi.hu/en' },
+  { cc: 'HR', from: '2027-03-25', to: '2027-03-26', name: 'Za Križen procession on Hvar', kind: 'Festival', tags: ['Local culture'], big: true, note: 'An all-night Holy Thursday procession linking six villages on Hvar, on UNESCO’s list. A ferry from Split.' },
+  { cc: 'HR', city: 'Split', weekly: true, name: 'Hajduk Split at Poljud', kind: 'Sports', tags: ['Sports'], note: 'Famous fans (Torcida). Home league games most other weekends.', url: 'https://hajduk.hr/en' },
+  { cc: 'HR', from: '2027-03-28', to: '2027-03-29', name: 'Easter', kind: 'Festival', tags: ['Local culture'], note: 'Easter Sunday and Monday: many shops and some sights close.' },
+  { cc: 'SI', from: '2027-03-28', to: '2027-03-29', name: 'Easter', kind: 'Festival', tags: ['Local culture'], note: 'Easter Sunday and Monday: many shops close.' },
+  { cc: 'ME', from: '2027-03-20', to: '2027-04-15', name: 'Camellia Days around the Bay of Kotor', kind: 'Festival', tags: ['Local culture', 'Festivals & events'], confirm: true, note: 'Flower shows, concerts and small events in Kotor and Stoliv.' },
+  // Southeast Asia
+  { cc: 'TH', from: '2027-04-13', to: '2027-04-15', name: 'Songkran (Thai New Year)', kind: 'Festival', tags: ['Festivals & events', 'Nightlife', 'Local culture'], big: true, note: 'Nationwide water fights and street parties. Expect closures and packed transport; keep your phone in a waterproof pouch.' },
+  { cc: 'LA', city: 'Luang Prabang', from: '2027-04-11', to: '2027-04-20', name: 'Pi Mai in Luang Prabang', kind: 'Festival', tags: ['Festivals & events', 'Local culture'], big: true, confirm: true, note: 'The most traditional Lao New Year: sand stupas, processions, the Miss New Year parade and water blessings. Rooms fill up, so book ahead.' },
+  { cc: 'LA', from: '2027-04-14', to: '2027-04-16', name: 'Pi Mai (Lao New Year)', kind: 'Festival', tags: ['Festivals & events'], note: 'Public holiday with water festivities everywhere; transport and rooms fill up.' },
+  { cc: 'KH', from: '2027-04-14', to: '2027-04-16', name: 'Khmer New Year', kind: 'Festival', tags: ['Local culture'], note: 'Many businesses close and cities empty out as people head home.' },
+  { cc: 'VN', city: 'Hoi An', from: '2027-04-20', to: '2027-04-20', name: 'Full-moon lantern night', kind: 'Festival', tags: ['Local culture', 'Photography'], note: 'Electric lights go off in the old town and lanterns float on the river, every lunar month.' },
+  { cc: 'VN', from: '2027-04-30', to: '2027-05-01', name: 'Reunification Day and Labour Day', kind: 'Festival', tags: ['Local culture'], big: true, note: 'Big holiday weekend with parades and fireworks in Ho Chi Minh City. Trains, buses and flights sell out.' },
+  { cc: 'PH', from: '2027-05-01', to: '2027-05-31', name: 'Flores de Mayo and Santacruzan', kind: 'Festival', tags: ['Local culture', 'Festivals & events'], note: 'Flower festivals and evening processions in towns all month.' },
+  { cc: 'CN', from: '2027-05-01', to: '2027-05-05', name: 'May Day Golden Week', kind: 'Festival', tags: [], note: 'One of the busiest travel weeks of the year: book trains early and expect crowds.' },
 ];
 const HOLIDAY_KEY = (cc, year) => `holidays:${cc}:${year}`;
 const holidayCache = {};

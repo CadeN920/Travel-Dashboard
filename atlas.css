@@ -581,3 +581,13 @@ dialog.sheet { padding: 0; width: min(520px, calc(100vw - 24px)); border-radius:
 }
 .city-actions a.button { text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
 .city-actions a.button[hidden] { display: none; }
+.t-Concert { background: linear-gradient(150deg, #5a3f73, #2f2240); }
+.t-Sports { background: linear-gradient(150deg, #2f5f4b, #1a3329); }
+.t-Show, .t-Event { background: linear-gradient(150deg, #6a3f4f, #3a222b); }
+.t-Culture { background: linear-gradient(150deg, #4a5670, #282f3e); }
+.t-Food { background: linear-gradient(150deg, #8a5a33, #4b311e); }
+.disc-extra { margin: 18px 0 0; font-size: .9rem; }
+/* An event's date is its tile: no icon behind it. */
+.disc-photo:has(.date-badge) .tile-icon { display: none; }
+.disc-photo:not(.has-photo) .date-badge { position: static; background: none; font-size: .78rem; padding: 0; }
+.disc-photo:not(.has-photo) .date-badge b { font-size: 2rem; line-height: 1; }
