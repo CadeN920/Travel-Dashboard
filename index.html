@@ -28,10 +28,10 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" />
   <!-- Fonts are served from this site (no Google Fonts request). -->
-  <link rel="stylesheet" href="fonts/fonts.css?v=40" />
-  <link rel="stylesheet" href="style.css?v=40" />
-  <link rel="stylesheet" href="atlas.css?v=40" />
-  <link rel="stylesheet" href="scrapbook.css?v=40" />
+  <link rel="stylesheet" href="fonts/fonts.css?v=41" />
+  <link rel="stylesheet" href="style.css?v=41" />
+  <link rel="stylesheet" href="atlas.css?v=41" />
+  <link rel="stylesheet" href="scrapbook.css?v=41" />
 </head>
 <body>
   <header class="topbar">
@@ -334,6 +334,7 @@
     <nav id="disc-tabs" class="disc-tabs" role="tablist"></nav>
     <div id="disc-subtabs" class="disc-subtabs" role="tablist"></div>
     <p id="disc-blurb" class="muted disc-blurb"></p>
+    <div id="disc-bucket" class="disc-bucket" hidden></div>
     <p id="discover-status" class="empty" hidden></p>
     <ul id="discover-list" class="disc-grid"></ul>
     <p id="disc-extra" class="disc-extra muted" hidden></p>
@@ -480,7 +481,7 @@
     <div class="page-head">
       <div>
         <h2>Your travel profile</h2>
-        <p class="muted">How you like to travel, in about 2 minutes. It shapes Discover and what Ask Claude suggests. Changes save automatically.</p>
+        <p id="profile-sub" class="muted">How you like to travel. It shapes Discover, events and what Ask Claude suggests.</p>
       </div>
       <span id="profile-saved" class="muted saved-note" hidden>Saved ✓</span>
     </div>
@@ -880,9 +881,9 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"
           integrity="sha384-TcHRA3zBbn+Lexh5n+Oil4guNPOS3rjNDpGRAN46u/s/mB2IZ50ceC6TYDU2yvgK" crossorigin="anonymous"></script>
   <script src="config.js"></script>
-  <script src="atlas.js?v=40"></script>
-  <script src="app.js?v=40"></script>
+  <script src="atlas.js?v=41"></script>
+  <script src="app.js?v=41"></script>
   <!-- Scrapbook: self-contained; remove this tag, scrapbook.css and its nav button to leave it out. -->
-  <script src="scrapbook.js?v=40"></script>
+  <script src="scrapbook.js?v=41"></script>
 </body>
 </html>

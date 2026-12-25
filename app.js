@@ -2535,11 +2535,11 @@ function scoreListing(l, profile) {
   if (profile.food === 'Try anything once' && l.type === 'eat' && /traditional|local|street food|market/.test(text)) score += 1;
 
   // Nightlife and outdoor style.
-  if (profile.nightlife === 'Not really my thing' && (l.type === 'drink' || /nightclub|\bclub\b/.test(text))) score -= 2;
+  if (profile.nightlife === 'Dinner and a drink, home by midnight' && (l.type === 'drink' || /nightclub|\bclub\b/.test(text))) score -= 2;
   if (profile.nightlife === 'Bars and live music' && (l.type === 'drink' || /live music|jazz|concert|\bbar\b|\bpub\b/.test(text)) && !/nightclub/.test(text)) {
     score += 1.5; reasons.push('Your nightlife');
   }
-  if (profile.nightlife === 'Clubs and late nights' && /nightclub|\bclubs?\b|dance|\bdj\b|late/.test(text)) { score += 2.5; reasons.push('Your nightlife'); }
+  if (profile.nightlife === 'Clubs until sunrise' && /nightclub|\bclubs?\b|dance|\bdj\b|late/.test(text)) { score += 2.5; reasons.push('Your nightlife'); }
   const outdoorish = /hike|hiking|trail|trek|mountain|nature|canyon|waterfall|gorge|national park/.test(text);
   const adventure = /dive|diving|snorkel|kayak|raft|climb|surf|zipline|zip line|paraglid|motorbike|canyoning/.test(text);
   if (profile.outdoors === 'Easy walks and parks' && /\bpark\b|garden|promenade|waterfront/.test(text)) score += 0.5;
@@ -2552,7 +2552,12 @@ function scoreListing(l, profile) {
   if (avoid.some((w) => text.includes(w))) score -= 4;
 
   // Words from your goals and must-dos (e.g. "Sahara", "cooking class").
-  const goalWords = `${profile.goals || ''} ${profile.mustDos || ''}`.toLowerCase()
+  (profile.afternoon || []).forEach((a) => { if (AFTERNOON[a]?.test(text)) { score += 1.5; reasons.push('Your afternoons'); } });
+  if ((profile.music || []).some((m) => MUSIC[m]?.test(text)) && (l.type === 'drink' || /club|bar|venue|music/.test(text))) { score += 2; reasons.push('Your music'); }
+  const splurge = profile.splurge || [];
+  if (splurge.includes('Food') && l.type === 'eat' && tier.includes('splurge')) score += 1;
+  if (splurge.includes('Experiences and tours') && /tour|class|experience|cruise|excursion/.test(text)) score += 1;
+  const goalWords = `${profile.goals || ''} ${(profile.bucket || []).map((b) => b.text).join(' ')}`.toLowerCase()
     .split(/[^a-zà-ÿ]+/).filter((w) => w.length >= 5);
   if (goalWords.some((w) => text.includes(w))) { score += 3; reasons.push('Your goals'); }
 
@@ -2729,6 +2734,13 @@ function renderDiscover() {
   const top = new Set(discover.tab === 'any' ? ranked.filter(({ l }) => (l.origins || []).length > 1 || (l.origins || []).includes('Wikivoyage')).slice(0, 3).map(({ l }) => l.name) : []);
   items.slice(0, discover.shown).forEach((x, i) => list.appendChild(discCard(x, stop, x.event ? !!x.l.big : top.has(x.l.name) || (x.l.origins || []).length > 2, discover.sub === 'top' ? i + 1 : 0)));
   $('#disc-blurb').textContent = discBlurb(stop, items.length);
+  const mine = (state.profile.bucket || []).filter((b) => bucketStop(b)?.id === stop.id || (b.where && [stop.name, stop.country].some((x) => str(x).trim().toLowerCase() === b.where.trim().toLowerCase())));
+  const bucketEl = $('#disc-bucket');
+  bucketEl.hidden = !mine.length || discover.tab !== 'any';
+  bucketEl.innerHTML = mine.length ? `<span class="disc-extra-label">On your bucket list here</span>${mine.map((b) => {
+    const todo = state.todos.find((t) => t.id === b.todoId);
+    return `<span class="pq-chip${todo?.done ? ' done' : ''}">${todo?.done ? 'Done · ' : ''}${escapeHTML(b.text)}</span>`;
+  }).join('')}` : '';
   // What's on: links to each city's own event calendars (they open in the browser; nothing is sent from the app).
   const extra = $('#disc-extra');
   extra.hidden = discover.tab !== 'dont';
@@ -2974,7 +2986,7 @@ async function loadEvents(stop) {
     && (o.name.trim().toLowerCase() === (o.country || '').trim().toLowerCase() || `${o.name} ${o.guidePlace || ''}`.toLowerCase().includes(e.city.toLowerCase())));
   const nearby = !stop.lat ? [] : TRIP_EVENTS.filter((e) => e.big && !e.weekly && EVENT_PLACES[e.city] && inStop(e.from, e.to) && !curated.some((c) => c.name === e.name) && !atOtherStop(e))
     .map((e) => ({ e, km: kmBetween(here, EVENT_PLACES[e.city]) }))
-    .filter(({ km }) => km > 40 && km <= REACH_KM)
+    .filter(({ e, km }) => km > 40 && km <= REACH_KM && state.profile.eventsTravel !== 'No' && (state.profile.eventsTravel !== 'Within the country' || e.cc === cc))
     .map(({ e, km }) => ({
       ...e, type: e.kind, sort: e.from, trip: true, when: fmtRange(e.from, e.to),
       where: `${e.city} · ${km < 400 ? `about ${Math.round(km / 10) * 10} km away` : 'a short flight away'}`, confirm: false,
@@ -3061,10 +3073,11 @@ function eventScore(e, profile = state.profile || {}) {
   const reasons = [...new Set([...(EVENT_INTERESTS[e.kind] || []), ...(e.tags || [])])].filter((t) => want.includes(t));
   let score = reasons.length * 2 + (e.big ? 1 : 0);
   if (e.kind === 'Concert' && profile.nightlife === 'Bars and live music') score += 1;
-  if (e.kind === 'Concert' && profile.nightlife === 'Clubs and late nights' && /electronic|dance|house|techno/i.test(`${e.genre} ${e.note}`)) {
+  if (e.kind === 'Concert' && profile.nightlife === 'Clubs until sunrise' && /electronic|dance|house|techno/i.test(`${e.genre} ${e.note}`)) {
     score += 2; reasons.push('Your nightlife');
   }
-  if (e.kind === 'Concert' && profile.nightlife === 'Not really my thing' && !want.includes('Live music')) score -= 1;
+  if (e.kind === 'Concert' && profile.nightlife === 'Dinner and a drink, home by midnight' && !want.includes('Live music')) score -= 1;
+  if ((profile.music || []).some((m) => MUSIC[m]?.test(`${e.genre || ''} ${e.name} ${e.note || ''}`.toLowerCase()))) { score += 3; reasons.push('Your music'); }
   if (/crowd/i.test(profile.avoid || '') && e.big && e.kind === 'Festival') score -= 1;
   if (e.free && profile.budget === 'Shoestring') { score += 1; reasons.push('Free'); }
   if (e.kind === 'Holiday') score = 0;
@@ -3528,7 +3541,7 @@ function askClaudeUrl(stop, question = null) {
   const about = PROFILE_QUESTIONS.filter((q) => q.type !== 'textarea' || state.profile[q.key])
     .map((q) => {
       const a = state.profile[q.key];
-      const v = Array.isArray(a) ? a.join(', ') : str(a).trim();
+      const v = q.type === 'bucket' ? (a || []).map((b) => `${b.text}${b.where ? ` (${b.where})` : ''}`).join('; ') : Array.isArray(a) ? a.join(', ') : str(a).trim();
       return v ? `- ${q.label.replace(/\?$/, '')}: ${v.slice(0, 300)}` : '';
     }).filter(Boolean);
   const where = stop.guidePlace && stop.guidePlace !== stop.name ? `${stop.guidePlace} (${stop.name}, ${stop.country})` : `${stop.name}, ${stop.country}`;
@@ -3559,103 +3572,241 @@ function askClaudeUrl(stop, question = null) {
 
 // ---------- Profile: the travel-preferences quiz ----------
 
-// Part 1 shapes the Discover ranking (the guide, map and Wikipedia can use
-// these). Part 2 is optional and only goes into "Ask Claude".
+// Six short steps. The first time it runs one step at a time (only the steps
+// with something new to answer); after that the page shows the same steps as
+// sections you can open and change.
+const PROFILE_STEPS = [
+  ['style', 'Travel style', 'Who you travel with and how you like to move.'],
+  ['days', 'Your days', 'What fills a good day, so Discover ranks the right places first.'],
+  ['nights', 'Your nights', 'So Discover finds the right bars, clubs and concerts.'],
+  ['food', 'Food and money', 'What you eat and what is worth spending on.'],
+  ['moving', 'Stays and getting around', 'Used when you ask Claude to plan a stop.'],
+  ['bucket', 'Bucket list', 'Things you have to do. Each one becomes a to-do at that stop, and Discover shows it first.'],
+];
+const MUSIC = {
+  House: /\bhouse\b/, Techno: /techno/, 'Reggaeton & Latin': /reggaeton|latin|salsa|bachata|cumbia/,
+  'Hip-hop': /hip ?hop|\brap\b|trap/, Pop: /\bpop\b/, 'Indie & rock': /indie|rock|punk/, Jazz: /jazz|blues|swing/,
+  'Local & traditional': /fado|flamenco|folk|traditional|tango|gypsy|rebetiko/,
+};
+const AFTERNOON = {
+  'Wander a neighborhood': /neighbou?rhood|quarter|old town|district|street|square/,
+  'A museum or gallery': /museum|gallery|art/,
+  'A hike or viewpoint': /hike|trail|viewpoint|mirador|lookout|summit|hill/,
+  'The beach': /beach|playa|praia|bay|coast/,
+  'A food market or tour': /market|food tour|street food|tasting/,
+  'A class or workshop': /class|workshop|course|lesson/,
+};
 const PROFILE_QUESTIONS = [
-  { key: 'travelWith', part: 1, label: 'Who are you traveling with?', type: 'single',
+  { key: 'travelWith', step: 'style', label: 'Who are you traveling with?', type: 'single',
     options: ['Solo', 'A friend or partner', 'A group of friends'] },
-  { key: 'interests', part: 1, label: 'What do you love doing when you travel?', hint: 'Pick as many as you like.', type: 'multi',
+  { key: 'rhythm', step: 'style', label: 'Early bird or night owl?', type: 'single',
+    options: ['Early bird', 'Somewhere in between', 'Night owl'] },
+  { key: 'pace', step: 'style', label: 'What pace do you like?', type: 'single',
+    options: ['Slow and deep', 'Balanced', 'See as much as possible'] },
+  { key: 'goals', step: 'style', label: 'What do you want to get out of this trip?', type: 'textarea', optional: true,
+    placeholder: 'e.g. get comfortable speaking Spanish, make friends from other countries' },
+  { key: 'interests', step: 'days', label: 'What do you love doing when you travel?', hint: 'Pick any', type: 'multi',
     options: ['Food & restaurants', 'Cafés', 'Nightlife', 'Live music', 'Festivals & events', 'Museums & history',
       'Architecture', 'Art', 'Local culture', 'Hiking & nature', 'Beaches', 'Sports', 'Markets & shopping',
       'Photography', 'Wellness'] },
-  { key: 'rhythm', part: 1, label: 'Early bird or night owl?', type: 'single',
-    options: ['Early bird', 'Somewhere in between', 'Night owl'] },
-  { key: 'nightlife', part: 1, label: "What's your nightlife style?", type: 'single',
-    options: ['Not really my thing', 'Bars and live music', 'Clubs and late nights'] },
-  { key: 'outdoors', part: 1, label: 'How adventurous are you outdoors?', type: 'single',
+  { key: 'afternoon', step: 'days', label: 'A perfect free afternoon', hint: 'Pick up to two', type: 'multi', max: 2, options: Object.keys(AFTERNOON) },
+  { key: 'outdoors', step: 'days', label: 'How adventurous are you outdoors?', type: 'single',
     options: ['Easy walks and parks', 'Day hikes', 'Big adventures (treks, diving, motorbikes)'] },
-  { key: 'food', part: 1, label: 'How adventurous are you with food?', type: 'single',
+  { key: 'nightlife', step: 'nights', label: 'A great night out looks like', type: 'single',
+    options: ['Dinner and a drink, home by midnight', 'Bars and live music', 'Clubs until sunrise'] },
+  { key: 'music', step: 'nights', label: "Music you'd go out for", hint: 'Pick any', type: 'multi', options: Object.keys(MUSIC) },
+  { key: 'eventsTravel', step: 'nights', label: 'Big events worth traveling for?', type: 'single',
+    options: ['No', 'Within the country', 'Yes, a short flight away'] },
+  { key: 'food', step: 'food', label: 'How adventurous are you with food?', type: 'single',
     options: ['Keep it familiar', 'Open to new things', 'Try anything once'] },
-  { key: 'diet', part: 1, label: 'Any dietary needs or allergies?', type: 'text', placeholder: 'e.g. vegetarian, no shellfish' },
-  { key: 'pace', part: 1, label: 'What pace do you like?', type: 'single',
-    options: ['Slow and deep', 'Balanced', 'See as much as possible'] },
-  { key: 'budget', part: 1, label: 'Day-to-day budget?', type: 'single',
+  { key: 'diet', step: 'food', label: 'Any dietary needs or allergies?', type: 'text', optional: true, placeholder: 'e.g. vegetarian, no shellfish' },
+  { key: 'budget', step: 'food', label: 'Day-to-day budget?', type: 'single',
     options: ['Shoestring', 'Moderate', 'Happy to splurge sometimes'] },
-  { key: 'avoid', part: 1, label: 'Anything you want to avoid?', type: 'text', placeholder: 'e.g. tourist traps, long queues, big crowds' },
-  { key: 'goals', part: 1, label: 'What do you want to get out of this trip?', type: 'textarea',
-    placeholder: 'e.g. get comfortable speaking Spanish, see the Sahara, make friends from other countries' },
-  { key: 'mustDos', part: 1, label: 'Anything you already know you have to do?', type: 'textarea',
-    placeholder: 'e.g. a cooking class in Italy, the night markets in Hanoi' },
-  { key: 'stay', part: 2, label: 'Where do you like to stay?', type: 'single',
+  { key: 'splurge', step: 'food', label: 'Worth spending more on', hint: 'Pick any', type: 'multi',
+    options: ['Food', 'Nightlife', 'Experiences and tours', 'Stays', 'Shopping'] },
+  { key: 'stay', step: 'moving', label: 'Where do you like to stay?', type: 'single',
     options: ['Hostels', 'Budget rooms and Airbnbs', 'Nicer hotels now and then'] },
-  { key: 'transport', part: 2, label: 'How do you like to get around between places?', type: 'single',
+  { key: 'transport', step: 'moving', label: 'How do you like to get around between places?', type: 'single',
     options: ['Cheapest, even if slow', 'A balance', 'Fastest'] },
-  { key: 'languages', part: 2, label: 'Which languages do you speak?', type: 'text', placeholder: 'e.g. English, some Spanish' },
+  { key: 'languages', step: 'moving', label: 'Which languages do you speak?', type: 'text', optional: true, placeholder: 'e.g. English, some Spanish' },
+  { key: 'bucket', step: 'bucket', label: 'Your bucket list', type: 'bucket' },
+  { key: 'avoid', step: 'bucket', label: "Anything you'd rather skip?", type: 'text', optional: true, placeholder: 'e.g. tourist traps, long queues, big crowds' },
 ];
-const PROFILE_PARTS = {
-  1: ['Your travel style', 'These shape the suggestions in Discover.'],
-  2: ['Optional: help Claude plan better', 'Only used when you tap "Ask Claude about this stop". The guide and map can\'t use these.'],
+// Answers from the earlier version of the quiz.
+const OLD_NIGHTLIFE = { 'Not really my thing': 'Dinner and a drink, home by midnight', 'Clubs and late nights': 'Clubs until sunrise' };
+function migrateProfile(p) {
+  if (OLD_NIGHTLIFE[p.nightlife]) p.nightlife = OLD_NIGHTLIFE[p.nightlife];
+  if (!Array.isArray(p.bucket)) p.bucket = [];
+  p.bucket = p.bucket.filter((b) => b && typeof b === 'object' && str(b.text).trim()).slice(0, 60)
+    .map((b) => ({ id: str(b.id) || uid(), text: str(b.text).slice(0, 140), where: str(b.where).slice(0, 60), todoId: str(b.todoId) }));
+  if (str(p.mustDos).trim() && !p.bucket.length) {
+    str(p.mustDos).split(/\n|;|,(?![^(]*\))/).map((t) => t.trim()).filter(Boolean).slice(0, 10)
+      .forEach((text) => p.bucket.push({ id: uid(), text, where: '', todoId: '' }));
+  }
+  delete p.mustDos;
+  return p;
+}
+const answered = (q, p = state.profile) => { const v = p[q.key]; return Array.isArray(v) ? v.length > 0 : !!str(v).trim(); };
+const profileAnswered = () => PROFILE_QUESTIONS.filter((q) => answered(q)).length;
+const qOf = (step) => PROFILE_QUESTIONS.filter((q) => q.step === step);
+const stepDone = (step) => qOf(step).every((q) => q.optional || answered(q));
+const quiz = { step: 0, steps: null };
+const bucketPlaces = () => [...new Set(sortedStops().flatMap((s) => [s.country, s.name !== s.country ? s.name : '']).filter(Boolean))];
+// The stop a bucket-list item belongs to: matched by city or country, the first one on the trip.
+const bucketStop = (b) => {
+  const w = str(b.where).trim().toLowerCase();
+  return w ? sortedStops().find((s) => s.name.trim().toLowerCase() === w || str(s.country).trim().toLowerCase() === w) : null;
 };
+// Each bucket-list item with a place gets a to-do on the first day there.
+function syncBucketTodos() {
+  const p = state.profile;
+  let changed = false;
+  (p.bucket || []).forEach((b) => {
+    const st = bucketStop(b);
+    const todo = b.todoId && state.todos.find((t) => t.id === b.todoId);
+    if (!st) return;
+    if (!todo) { const id = uid(); state.todos.push({ id, text: b.text, due: st.arrive, stopId: st.id, done: false }); b.todoId = id; changed = true; }
+    else if (!todo.done && (todo.text !== b.text || todo.stopId !== st.id)) { Object.assign(todo, { text: b.text, stopId: st.id, due: st.arrive }); changed = true; }
+  });
+  return changed;
+}
 
-const profileAnswered = () => PROFILE_QUESTIONS.filter((q) => {
+function fieldHTML(q) {
   const v = state.profile[q.key];
-  return Array.isArray(v) ? v.length : v;
-}).length;
+  if (q.type === 'text') return `<input class="pq-text" name="${q.key}" placeholder="${escapeHTML(q.placeholder)}" value="${escapeHTML(v || '')}" />`;
+  if (q.type === 'textarea') return `<textarea class="pq-text" name="${q.key}" rows="2" placeholder="${escapeHTML(q.placeholder)}">${escapeHTML(v || '')}</textarea>`;
+  if (q.type === 'bucket') {
+    const places = bucketPlaces();
+    return `<ul class="pq-bucket">${(v || []).map((b) => `<li><select class="pq-where" data-where="${b.id}" aria-label="Where">${['', ...places, ...(b.where && !places.includes(b.where) ? [b.where] : [])].map((c) => `<option value="${escapeHTML(c)}"${c === (b.where || '') ? ' selected' : ''}>${escapeHTML(c || 'Anywhere')}</option>`).join('')}</select><span>${escapeHTML(b.text)}</span>
+        <button type="button" class="link pq-del" data-del="${b.id}" aria-label="Remove ${escapeHTML(b.text)}">Remove</button></li>`).join('')}</ul>
+      <div class="pq-add"><input name="bucketText" maxlength="140" placeholder="e.g. Sleep in the Sahara" aria-label="Something you have to do" />
+        <select name="bucketWhere" aria-label="Where"><option value="">Anywhere</option>${places.map((c) => `<option>${escapeHTML(c)}</option>`).join('')}</select>
+        <button type="button" class="small" data-add-bucket>Add</button></div>`;
+  }
+  return `<div class="opts">${q.options.map((o) => `
+    <label class="opt"><input type="${q.type === 'multi' ? 'checkbox' : 'radio'}" name="${q.key}" value="${escapeHTML(o)}"${(Array.isArray(v) ? v.includes(o) : v === o) ? ' checked' : ''} /><span>${escapeHTML(o)}</span></label>`).join('')}</div>`;
+}
+const questionHTML = (q) => q.type === 'bucket' ? `<div class="q">${fieldHTML(q)}</div>` : `<fieldset class="q">
+  <legend>${escapeHTML(q.label)}${q.hint ? ` <span class="muted">${escapeHTML(q.hint)}</span>` : ''}</legend>${fieldHTML(q)}</fieldset>`;
+const stepSummary = (step) => {
+  if (step === 'bucket') { const n = (state.profile.bucket || []).length; return n ? plural(n, 'thing') : 'Nothing yet'; }
+  return qOf(step).filter((q) => !q.optional && answered(q)).map((q) => { const v = state.profile[q.key]; return Array.isArray(v) ? v.slice(0, 3).join(', ') + (v.length > 3 ? '…' : '') : v; }).join(' · ') || 'Not answered yet';
+};
 
 function buildProfileForm() {
   const form = $('#profile-form');
-  let part = 0;
-  form.innerHTML = PROFILE_QUESTIONS.map((q) => {
-    const head = q.part !== part ? `<div class="q-part"><h3>${escapeHTML(PROFILE_PARTS[q.part][0])}</h3><p class="muted">${escapeHTML(PROFILE_PARTS[q.part][1])}</p></div>` : '';
-    part = q.part;
-    const field = q.type === 'text'
-      ? `<input name="${q.key}" placeholder="${escapeHTML(q.placeholder)}" />`
-      : q.type === 'textarea'
-        ? `<textarea name="${q.key}" rows="3" placeholder="${escapeHTML(q.placeholder)}"></textarea>`
-        : `<div class="opts">${q.options.map((o) => `
-            <label class="opt"><input type="${q.type === 'multi' ? 'checkbox' : 'radio'}" name="${q.key}" value="${escapeHTML(o)}" /><span>${escapeHTML(o)}</span></label>`).join('')}
-          </div>`;
-    return `${head}<fieldset class="q">
-      <legend>${escapeHTML(q.label)}${q.hint ? ` <span class="muted">${escapeHTML(q.hint)}</span>` : ''}</legend>
-      ${field}
-    </fieldset>`;
-  }).join('');
-
-  let savedTimer;
-  form.addEventListener('input', () => {
-    const f = form.elements;
-    const profile = {};
-    PROFILE_QUESTIONS.forEach((q) => {
-      if (q.type === 'multi') profile[q.key] = [...form.querySelectorAll(`[name="${q.key}"]:checked`)].map((i) => i.value);
-      else if (q.type === 'single') profile[q.key] = form.querySelector(`[name="${q.key}"]:checked`)?.value ?? '';
-      else profile[q.key] = f[q.key].value;
-    });
-    state.profile = profile;
-    save();
-    renderHome();
-    $('#profile-saved').hidden = false;
-    clearTimeout(savedTimer);
-    savedTimer = setTimeout(() => { $('#profile-saved').hidden = true; }, 1500);
-  });
+  const p = state.profile;
+  const head = $('#profile-sub');
+  if (!p.quizDone) {
+    // Step by step: only the steps that still have something to answer.
+    quiz.steps ||= PROFILE_STEPS.filter(([k]) => !stepDone(k)).map(([k]) => k);
+    if (!quiz.steps.length) { p.quizDone = true; save(); return buildProfileForm(); }
+    quiz.step = Math.min(quiz.step, quiz.steps.length - 1);
+    const key = quiz.steps[quiz.step];
+    const [, title, sub] = PROFILE_STEPS.find(([k]) => k === key);
+    const n = quiz.steps.length;
+    head.textContent = profileAnswered() > 3 ? 'A few new questions so the picks get more personal. Your earlier answers are kept.' : 'How you like to travel, in a few short steps.';
+    form.className = 'card profile-form pq-wizard';
+    form.innerHTML = `<div class="pq-prog">${quiz.steps.map((_, i) => `<i class="${i <= quiz.step ? 'on' : ''}"></i>`).join('')}</div>
+      <p class="pq-step">Step ${quiz.step + 1} of ${n}</p><h3 class="pq-title">${escapeHTML(title)}</h3><p class="muted pq-sub">${escapeHTML(sub)}</p>
+      ${qOf(key).map(questionHTML).join('')}
+      <div class="pq-foot">${quiz.step ? '<button type="button" data-quiz="back">Back</button>' : '<button type="button" data-quiz="skip">Later</button>'}
+        <button type="button" class="primary" data-quiz="next">${quiz.step === n - 1 ? 'Done' : 'Next'}</button></div>`;
+    return;
+  }
+  head.textContent = 'How you like to travel. It shapes Discover, events and what Ask Claude suggests. Changes save automatically.';
+  form.className = 'card profile-form pq-sections';
+  const open = [...form.querySelectorAll('details[open]')].map((d) => d.dataset.step);
+  form.innerHTML = PROFILE_STEPS.map(([k, title, sub]) => `<details class="pq-sec" data-step="${k}"${open.includes(k) ? ' open' : ''}>
+    <summary><span><b>${escapeHTML(title)}</b><small>${escapeHTML(stepSummary(k))}</small></span><span class="${stepDone(k) ? 'pq-ok' : 'pq-todo'}">${stepDone(k) ? 'Done' : 'To answer'}</span></summary>
+    <p class="muted pq-sub">${escapeHTML(sub)}</p>${qOf(k).map(questionHTML).join('')}</details>`).join('');
 }
 
-// Fill the quiz from saved answers (e.g. after syncing from another device),
-// without touching the field you're typing in.
-function renderProfile() {
+function readProfileForm() {
   const form = $('#profile-form');
+  const p = state.profile;
   PROFILE_QUESTIONS.forEach((q) => {
-    const v = state.profile[q.key];
-    if (q.type === 'text' || q.type === 'textarea') {
-      const el = form.elements[q.key];
-      if (el !== document.activeElement) el.value = v ?? '';
-    } else {
-      form.querySelectorAll(`[name="${q.key}"]`).forEach((i) => {
-        i.checked = Array.isArray(v) ? v.includes(i.value) : v === i.value;
-      });
+    if (q.type === 'bucket') return;
+    const inputs = form.querySelectorAll(`[name="${q.key}"]`);
+    if (!inputs.length) return; // not on this step
+    if (q.type === 'multi') {
+      let picked = [...inputs].filter((i) => i.checked).map((i) => i.value);
+      if (q.max && picked.length > q.max) { // keep the newest picks
+        const prev = p[q.key] || [];
+        picked = [...picked.filter((x) => !prev.includes(x)), ...prev.filter((x) => picked.includes(x))].slice(0, q.max);
+        inputs.forEach((i) => { i.checked = picked.includes(i.value); });
+      }
+      p[q.key] = picked;
+    } else if (q.type === 'single') p[q.key] = [...inputs].find((i) => i.checked)?.value ?? '';
+    else p[q.key] = inputs[0].value;
+  });
+}
+let profileSavedTimer;
+function profileChanged(rebuild = false) {
+  syncBucketTodos();
+  save();
+  renderHome();
+  $('#profile-saved').hidden = false;
+  clearTimeout(profileSavedTimer);
+  profileSavedTimer = setTimeout(() => { $('#profile-saved').hidden = true; }, 1500);
+  if (rebuild) buildProfileForm();
+  else if (state.profile.quizDone) $('#profile-form').querySelectorAll('.pq-sec').forEach((d) => {
+    const k = d.dataset.step;
+    d.querySelector('summary small').textContent = stepSummary(k);
+    const tag = d.querySelector('summary > span:last-child');
+    tag.className = stepDone(k) ? 'pq-ok' : 'pq-todo'; tag.textContent = stepDone(k) ? 'Done' : 'To answer';
+  });
+}
+(() => {
+  const form = $('#profile-form');
+  form.addEventListener('input', (e) => {
+    if (['bucketText', 'bucketWhere'].includes(e.target.name)) return;
+    if (e.target.dataset.where) {
+      const b = (state.profile.bucket || []).find((x) => x.id === e.target.dataset.where);
+      if (b) { b.where = e.target.value; const t = b.todoId && state.todos.find((x) => x.id === b.todoId); if (t && !t.done && !bucketStop(b)) state.todos = state.todos.filter((x) => x !== t); }
+      return profileChanged();
+    }
+    readProfileForm(); profileChanged();
+  });
+  form.addEventListener('submit', (e) => e.preventDefault());
+  form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.name === 'bucketText') { e.preventDefault(); form.querySelector('[data-add-bucket]').click(); } });
+  form.addEventListener('click', (e) => {
+    const p = state.profile;
+    const add = e.target.closest('[data-add-bucket]');
+    const del = e.target.closest('[data-del]');
+    const nav = e.target.closest('[data-quiz]');
+    if (add) {
+      const text = form.elements.bucketText.value.trim();
+      if (!text) return form.elements.bucketText.focus();
+      p.bucket = [...(p.bucket || []), { id: uid(), text: text.slice(0, 140), where: form.elements.bucketWhere.value, todoId: '' }];
+      profileChanged(true);
+      form.querySelector('details[data-step="bucket"]')?.setAttribute('open', '');
+      form.elements.bucketText?.focus();
+    } else if (del) {
+      const b = (p.bucket || []).find((x) => x.id === del.dataset.del);
+      if (b?.todoId) state.todos = state.todos.filter((t) => t.id !== b.todoId || t.done);
+      p.bucket = (p.bucket || []).filter((x) => x.id !== del.dataset.del);
+      profileChanged(true);
+    } else if (nav) {
+      readProfileForm();
+      const a = nav.dataset.quiz;
+      if (a === 'back') quiz.step--;
+      else if (a === 'skip' || quiz.step === quiz.steps.length - 1) { p.quizDone = true; quiz.steps = null; }
+      else quiz.step++;
+      profileChanged(true);
+      $('#view-profile').scrollIntoView({ block: 'start' });
     }
   });
+})();
+
+// Refresh the quiz from saved answers (e.g. after syncing from another device),
+// unless you're typing in it.
+function renderProfile() {
+  migrateProfile(state.profile);
+  if ($('#profile-form').contains(document.activeElement)) return;
+  buildProfileForm();
 }
-buildProfileForm();
+renderProfile();
 
 // ---------- add / edit booking dialog ----------
 
