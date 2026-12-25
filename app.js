@@ -173,7 +173,10 @@ function migrate(data) {
   data.notForMe = (Array.isArray(data.notForMe) ? data.notForMe : []).map(str).slice(0, 2000); // Discover picks you hid
   data.todos ??= [];        // your own tasks
   data.todoState ??= {};    // suggested reminders you've ticked off or dismissed
-  data.profile ??= {};      // travel-preferences quiz answers
+  data.profile ??= {};      // travel-preferences quiz answers (the trip owner's)
+  // Travel partners' own answers, by account, so Discover suggests their own picks.
+  data.profiles = data.profiles && typeof data.profiles === 'object' && !Array.isArray(data.profiles)
+    ? Object.fromEntries(Object.entries(data.profiles).filter(([k, v]) => /^[\w-]{10,60}$/.test(k) && v && typeof v === 'object').slice(0, 10)) : {};
   // Budget: an optional total (US$) and the spending log.
   const m = data.money && typeof data.money === 'object' ? data.money : {};
   data.money = {
@@ -271,7 +274,7 @@ const sealTrip = (obj) => sealWith(vault.key, obj, { kdf: 'PBKDF2-SHA256', iter:
 // The family link's snapshot: no booking codes, links, notes or addresses, no to-dos,
 // profile, wishlist or the snapshot key itself.
 function familySnapshot(s) {
-  const { todos, todoState, profile, wishlist, notForMe, shareKey, scrapKey, money, asiaPlan, planSync, ...rest } = s;
+  const { todos, todoState, profile, profiles, wishlist, notForMe, shareKey, scrapKey, money, asiaPlan, planSync, ...rest } = s;
   // Exact addresses stay private too: family sees the place name and dates.
   return { ...rest, bookings: (s.bookings || []).map(({ confirmation, link, notes, address, ...b }) => b) };
 }
@@ -1672,7 +1675,7 @@ const FALLBACK_RATES = {
 const DAILY_SPLIT = { stay: 0.42, food: 0.3, local: 0.1, fun: 0.18 };
 const usd = (n) => `${Math.round(n) < 0 ? '−' : ''}$${Math.abs(Math.round(n)).toLocaleString('en-US')}`;
 const usdShort = (n) => `$${new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(n)}`;
-const styleFactor = () => ({ Shoestring: 0.75, 'Happy to splurge sometimes': 1.35 }[state.profile.budget] ?? 1);
+const styleFactor = () => ({ Shoestring: 0.75, 'Happy to splurge sometimes': 1.35 }[myProfile().budget] ?? 1);
 const currencyFor = (s) => {
   const code = s ? countryCodeOf(s) : '';
   return EURO_ZONE.includes(code) ? 'EUR' : COUNTRY_CURRENCY[code] || 'USD';
@@ -1933,7 +1936,7 @@ function renderBudget() {
     : sheet ? 'Comes from your spreadsheet (Target per person). Change it there.' : 'Leave it empty to use the estimate.';
 
   $('#budget-estimate').textContent = usd(pred.total);
-  $('#budget-style').innerHTML = `Based on <strong>${escapeHTML(state.profile.budget || 'Moderate')}</strong> spending (from your <button class="link" data-goto="profile">travel profile</button>).`;
+  $('#budget-style').innerHTML = `Based on <strong>${escapeHTML(myProfile().budget || 'Moderate')}</strong> spending (from your <button class="link" data-goto="profile">travel profile</button>).`;
   const catMax = Math.max(1, ...Object.values(pred.byCat));
   $('#budget-cats').innerHTML = Object.entries(pred.byCat).map(([k, v]) => `
     <div class="bar-row"><span class="bar-label">${EXPENSE_CATS[k]}</span>
@@ -2734,7 +2737,7 @@ function renderDiscover() {
   const top = new Set(discover.tab === 'any' ? ranked.filter(({ l }) => (l.origins || []).length > 1 || (l.origins || []).includes('Wikivoyage')).slice(0, 3).map(({ l }) => l.name) : []);
   items.slice(0, discover.shown).forEach((x, i) => list.appendChild(discCard(x, stop, x.event ? !!x.l.big : top.has(x.l.name) || (x.l.origins || []).length > 2, discover.sub === 'top' ? i + 1 : 0)));
   $('#disc-blurb').textContent = discBlurb(stop, items.length);
-  const mine = (state.profile.bucket || []).filter((b) => bucketStop(b)?.id === stop.id || (b.where && [stop.name, stop.country].some((x) => str(x).trim().toLowerCase() === b.where.trim().toLowerCase())));
+  const mine = (myProfile().bucket || []).filter((b) => bucketStop(b)?.id === stop.id || (b.where && [stop.name, stop.country].some((x) => str(x).trim().toLowerCase() === b.where.trim().toLowerCase())));
   const bucketEl = $('#disc-bucket');
   bucketEl.hidden = !mine.length || discover.tab !== 'any';
   bucketEl.innerHTML = mine.length ? `<span class="disc-extra-label">On your bucket list here</span>${mine.map((b) => {
@@ -2986,7 +2989,7 @@ async function loadEvents(stop) {
     && (o.name.trim().toLowerCase() === (o.country || '').trim().toLowerCase() || `${o.name} ${o.guidePlace || ''}`.toLowerCase().includes(e.city.toLowerCase())));
   const nearby = !stop.lat ? [] : TRIP_EVENTS.filter((e) => e.big && !e.weekly && EVENT_PLACES[e.city] && inStop(e.from, e.to) && !curated.some((c) => c.name === e.name) && !atOtherStop(e))
     .map((e) => ({ e, km: kmBetween(here, EVENT_PLACES[e.city]) }))
-    .filter(({ e, km }) => km > 40 && km <= REACH_KM && state.profile.eventsTravel !== 'No' && (state.profile.eventsTravel !== 'Within the country' || e.cc === cc))
+    .filter(({ e, km }) => km > 40 && km <= REACH_KM && myProfile().eventsTravel !== 'No' && (myProfile().eventsTravel !== 'Within the country' || e.cc === cc))
     .map(({ e, km }) => ({
       ...e, type: e.kind, sort: e.from, trip: true, when: fmtRange(e.from, e.to),
       where: `${e.city} · ${km < 400 ? `about ${Math.round(km / 10) * 10} km away` : 'a short flight away'}`, confirm: false,
@@ -3068,7 +3071,7 @@ const EVENT_INTERESTS = {
   Concert: ['Live music'], Sports: ['Sports'], Festival: ['Festivals & events'], Food: ['Food & restaurants'],
   Culture: ['Art', 'Museums & history'], Show: ['Art'], Market: ['Markets & shopping'],
 };
-function eventScore(e, profile = state.profile || {}) {
+function eventScore(e, profile = myProfile() || {}) {
   const want = profile.interests || [];
   const reasons = [...new Set([...(EVENT_INTERESTS[e.kind] || []), ...(e.tags || [])])].filter((t) => want.includes(t));
   let score = reasons.length * 2 + (e.big ? 1 : 0);
@@ -3364,7 +3367,7 @@ function combinedListings() {
   return out;
 }
 function rankListing(l) {
-  const { score, reasons } = scoreListing({ ...l, alt: l.alt || '', content: l.content || '', section: l.section || '' }, state.profile);
+  const { score, reasons } = scoreListing({ ...l, alt: l.alt || '', content: l.content || '', section: l.section || '' }, myProfile());
   let s = score;
   const n = (l.origins || []).length;
   if (n > 1) { s += 2 * (n - 1); reasons.unshift(`Recommended by ${n} sources`); }
@@ -3538,9 +3541,9 @@ async function loadHolidays(cc, year) {
 function askClaudeUrl(stop, question = null) {
   if (!stop) return 'https://claude.ai/new';
   const nights = isIdea(stop) ? 0 : daysBetween(stop.arrive, stop.depart);
-  const about = PROFILE_QUESTIONS.filter((q) => q.type !== 'textarea' || state.profile[q.key])
+  const about = PROFILE_QUESTIONS.filter((q) => q.type !== 'textarea' || myProfile()[q.key])
     .map((q) => {
-      const a = state.profile[q.key];
+      const a = myProfile()[q.key];
       const v = q.type === 'bucket' ? (a || []).map((b) => `${b.text}${b.where ? ` (${b.where})` : ''}`).join('; ') : Array.isArray(a) ? a.join(', ') : str(a).trim();
       return v ? `- ${q.label.replace(/\?$/, '')}: ${v.slice(0, 300)}` : '';
     }).filter(Boolean);
@@ -3571,6 +3574,16 @@ function askClaudeUrl(stop, question = null) {
 }
 
 // ---------- Profile: the travel-preferences quiz ----------
+
+// Whose answers to use: the trip owner's, or a travel partner's own when they
+// are signed in to their account (so each of you gets your own suggestions).
+function myProfile() {
+  let me = null;
+  try { if (user && trip?.owner_id && trip.owner_id !== user.id) me = user.id; } catch { /* sync not set up yet */ }
+  if (!me) return state.profile;
+  state.profiles ??= {};
+  return (state.profiles[me] ??= {});
+}
 
 // Six short steps. The first time it runs one step at a time (only the steps
 // with something new to answer); after that the page shows the same steps as
@@ -3646,7 +3659,7 @@ function migrateProfile(p) {
   delete p.mustDos;
   return p;
 }
-const answered = (q, p = state.profile) => { const v = p[q.key]; return Array.isArray(v) ? v.length > 0 : !!str(v).trim(); };
+const answered = (q, p = myProfile()) => { const v = p[q.key]; return Array.isArray(v) ? v.length > 0 : !!str(v).trim(); };
 const profileAnswered = () => PROFILE_QUESTIONS.filter((q) => answered(q)).length;
 const qOf = (step) => PROFILE_QUESTIONS.filter((q) => q.step === step);
 const stepDone = (step) => qOf(step).every((q) => q.optional || answered(q));
@@ -3659,7 +3672,7 @@ const bucketStop = (b) => {
 };
 // Each bucket-list item with a place gets a to-do on the first day there.
 function syncBucketTodos() {
-  const p = state.profile;
+  const p = myProfile();
   let changed = false;
   (p.bucket || []).forEach((b) => {
     const st = bucketStop(b);
@@ -3672,7 +3685,7 @@ function syncBucketTodos() {
 }
 
 function fieldHTML(q) {
-  const v = state.profile[q.key];
+  const v = myProfile()[q.key];
   if (q.type === 'text') return `<input class="pq-text" name="${q.key}" placeholder="${escapeHTML(q.placeholder)}" value="${escapeHTML(v || '')}" />`;
   if (q.type === 'textarea') return `<textarea class="pq-text" name="${q.key}" rows="2" placeholder="${escapeHTML(q.placeholder)}">${escapeHTML(v || '')}</textarea>`;
   if (q.type === 'bucket') {
@@ -3689,14 +3702,15 @@ function fieldHTML(q) {
 const questionHTML = (q) => q.type === 'bucket' ? `<div class="q">${fieldHTML(q)}</div>` : `<fieldset class="q">
   <legend>${escapeHTML(q.label)}${q.hint ? ` <span class="muted">${escapeHTML(q.hint)}</span>` : ''}</legend>${fieldHTML(q)}</fieldset>`;
 const stepSummary = (step) => {
-  if (step === 'bucket') { const n = (state.profile.bucket || []).length; return n ? plural(n, 'thing') : 'Nothing yet'; }
-  return qOf(step).filter((q) => !q.optional && answered(q)).map((q) => { const v = state.profile[q.key]; return Array.isArray(v) ? v.slice(0, 3).join(', ') + (v.length > 3 ? '…' : '') : v; }).join(' · ') || 'Not answered yet';
+  if (step === 'bucket') { const n = (myProfile().bucket || []).length; return n ? plural(n, 'thing') : 'Nothing yet'; }
+  return qOf(step).filter((q) => !q.optional && answered(q)).map((q) => { const v = myProfile()[q.key]; return Array.isArray(v) ? v.slice(0, 3).join(', ') + (v.length > 3 ? '…' : '') : v; }).join(' · ') || 'Not answered yet';
 };
 
 function buildProfileForm() {
   const form = $('#profile-form');
-  const p = state.profile;
+  const p = myProfile();
   const head = $('#profile-sub');
+  if (quiz.for !== p) Object.assign(quiz, { for: p, step: 0, steps: null }); // signed in as someone else
   if (!p.quizDone) {
     // Step by step: only the steps that still have something to answer.
     quiz.steps ||= PROFILE_STEPS.filter(([k]) => !stepDone(k)).map(([k]) => k);
@@ -3714,7 +3728,7 @@ function buildProfileForm() {
         <button type="button" class="primary" data-quiz="next">${quiz.step === n - 1 ? 'Done' : 'Next'}</button></div>`;
     return;
   }
-  head.textContent = 'How you like to travel. It shapes Discover, events and what Ask Claude suggests. Changes save automatically.';
+  head.textContent = `${myProfile() !== state.profile ? 'Your own answers, separate from the trip owner\'s. ' : ''}How you like to travel. It shapes Discover, events and what Ask Claude suggests. Changes save automatically.`;
   form.className = 'card profile-form pq-sections';
   const open = [...form.querySelectorAll('details[open]')].map((d) => d.dataset.step);
   form.innerHTML = PROFILE_STEPS.map(([k, title, sub]) => `<details class="pq-sec" data-step="${k}"${open.includes(k) ? ' open' : ''}>
@@ -3724,7 +3738,7 @@ function buildProfileForm() {
 
 function readProfileForm() {
   const form = $('#profile-form');
-  const p = state.profile;
+  const p = myProfile();
   PROFILE_QUESTIONS.forEach((q) => {
     if (q.type === 'bucket') return;
     const inputs = form.querySelectorAll(`[name="${q.key}"]`);
@@ -3750,7 +3764,7 @@ function profileChanged(rebuild = false) {
   clearTimeout(profileSavedTimer);
   profileSavedTimer = setTimeout(() => { $('#profile-saved').hidden = true; }, 1500);
   if (rebuild) buildProfileForm();
-  else if (state.profile.quizDone) $('#profile-form').querySelectorAll('.pq-sec').forEach((d) => {
+  else if (myProfile().quizDone) $('#profile-form').querySelectorAll('.pq-sec').forEach((d) => {
     const k = d.dataset.step;
     d.querySelector('summary small').textContent = stepSummary(k);
     const tag = d.querySelector('summary > span:last-child');
@@ -3762,7 +3776,7 @@ function profileChanged(rebuild = false) {
   form.addEventListener('input', (e) => {
     if (['bucketText', 'bucketWhere'].includes(e.target.name)) return;
     if (e.target.dataset.where) {
-      const b = (state.profile.bucket || []).find((x) => x.id === e.target.dataset.where);
+      const b = (myProfile().bucket || []).find((x) => x.id === e.target.dataset.where);
       if (b) { b.where = e.target.value; const t = b.todoId && state.todos.find((x) => x.id === b.todoId); if (t && !t.done && !bucketStop(b)) state.todos = state.todos.filter((x) => x !== t); }
       return profileChanged();
     }
@@ -3771,7 +3785,7 @@ function profileChanged(rebuild = false) {
   form.addEventListener('submit', (e) => e.preventDefault());
   form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.name === 'bucketText') { e.preventDefault(); form.querySelector('[data-add-bucket]').click(); } });
   form.addEventListener('click', (e) => {
-    const p = state.profile;
+    const p = myProfile();
     const add = e.target.closest('[data-add-bucket]');
     const del = e.target.closest('[data-del]');
     const nav = e.target.closest('[data-quiz]');
@@ -3802,7 +3816,7 @@ function profileChanged(rebuild = false) {
 // Refresh the quiz from saved answers (e.g. after syncing from another device),
 // unless you're typing in it.
 function renderProfile() {
-  migrateProfile(state.profile);
+  migrateProfile(myProfile());
   if ($('#profile-form').contains(document.activeElement)) return;
   buildProfileForm();
 }
@@ -4112,7 +4126,7 @@ settingsForm.addEventListener('submit', () => {
 // old stop are re-attached to the matching new one (same id, else same name
 // and overlapping dates, else by date for bookings).
 const isItineraryOnly = (d) => d && d.trip && Array.isArray(d.stops) &&
-  !['bookings', 'todos', 'todoState', 'profile', 'wishlist', 'money'].some((k) => k in d);
+  !['bookings', 'todos', 'todoState', 'profile', 'profiles', 'wishlist', 'money'].some((k) => k in d);
 function mergeItinerary(data) {
   const fresh = migrate({ trip: data.trip, stops: data.stops });
   const oldStops = state.stops;
