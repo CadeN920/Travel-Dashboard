@@ -325,6 +325,22 @@ function load() {
 
 // A family "view only" link carries ?view=<token>. That mode never reads or
 // writes this browser's saved trip.
+// Installed on a home screen, the app opens its main page, not the link that was
+// sent. So the family link is remembered on that device, and the main page goes
+// back to it when the device has no trip and no account of its own.
+const FAMILY_KEY = 'openatlas-family-link';
+(() => {
+  try {
+    const q = new URLSearchParams(location.search);
+    if (q.get('view')) {
+      if (/[#&]k=/.test(location.hash)) localStorage.setItem(FAMILY_KEY, location.href);
+      return;
+    }
+    const saved = localStorage.getItem(FAMILY_KEY);
+    const ownTrip = localStorage.getItem('wanderlog-v1') || Object.keys(localStorage).some((k) => /^sb-.*-auth-token$/.test(k));
+    if (saved && !ownTrip && new URL(saved).origin === location.origin) location.replace(saved);
+  } catch { /* storage unavailable */ }
+})();
 const viewToken = new URLSearchParams(location.search).get('view');
 const readOnly = !!viewToken;
 // An encrypted trip's family link carries its key after '#': ?view=…#k=…
