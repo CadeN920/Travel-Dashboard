@@ -695,3 +695,23 @@ dialog.sheet { padding: 0; width: min(520px, calc(100vw - 24px)); border-radius:
 .disc-bucket { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 14px; }
 .pq-chip { border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 6px 12px; font-size: .85rem; }
 .pq-chip.done { border-color: var(--line); background: none; color: var(--faint); }
+
+/* To-Do: Book soon */
+.book-soon { padding: 16px 18px 8px; margin-bottom: 22px; }
+.bs-head { display: flex; justify-content: space-between; align-items: baseline; }
+.bs-head h2 { margin: 0; font-weight: 400; font-size: 1.45rem; }
+.bs-head .muted { font-size: .8rem; }
+.bs-note { font-size: .82rem; margin: 2px 0 6px; }
+.bs-list { list-style: none; margin: 0; padding: 0; }
+.bs-item { display: flex; gap: 12px; align-items: flex-start; padding: 11px 0; border-top: 1px solid var(--line); }
+.bs-item:first-child { border-top: 0; }
+.bs-body { flex: 1; cursor: pointer; font-size: .95rem; }
+.bs-meta { font-size: .8rem; margin-top: 3px; }
+.bs-tag { display: inline-block; font-size: .66rem; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; margin-right: 7px; vertical-align: 2px; }
+.bs-why { font-size: .78rem; color: var(--muted); margin-top: 7px; background: #0f1613; border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; }
+.bs-due { flex: 0 0 auto; font-size: .78rem; border-radius: 999px; padding: 4px 9px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.bs-due.late { border-color: rgba(230,179,92,.5); color: var(--amber); background: rgba(230,179,92,.1); }
+.bs-due.soon { border-color: rgba(79,174,134,.5); color: var(--accent); background: rgba(79,174,134,.1); }
+.bs-next { display: flex; justify-content: space-between; gap: 10px; font-size: .8rem; color: var(--faint); border-top: 1px dashed #2f4239; padding: 10px 0 6px; }
+.bs-next b { color: var(--muted); font-weight: 500; }
+.bs-more { display: block; margin: 2px 0 8px; font-size: .85rem; }
