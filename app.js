@@ -1074,6 +1074,26 @@ const isTransport = (b) => ['flight', 'train', 'bus', 'ferry'].includes(b.type);
 const dayOf = (dt) => (dt || '').slice(0, 10);
 const daysBefore = (day, n) => toISO(addDays(parseDate(day), -n));
 
+// How far ahead to book, by kind of trip: [days, why].
+const BOOK_AHEAD = {
+  long: [70, 'Long-haul flights: book about 10 weeks ahead. Fares to a new continent climb in the last two months.'],
+  short: [42, 'Short flights: book about 6 weeks ahead. Prices usually climb in the last month.'],
+  train: [28, 'High-speed trains: book about 4 weeks ahead, when the cheapest fares are still left.'],
+  bus: [10, 'Buses and ferries: a week or two ahead is plenty, except on holidays.'],
+  stay: [28, 'Places to stay: book about 4 weeks ahead, before the good, cheap ones go.'],
+};
+// What kind of trip a leg is: by the mode you picked and the distance.
+function legKind(a, b, fromHome) {
+  const mode = noEmoji(b.transport || '').toLowerCase();
+  const km = a?.lat != null && b?.lat != null ? kmBetween([a.lat, a.lng], [b.lat, b.lng]) : 0;
+  const continents = a?.continent && b?.continent && a.continent !== b.continent;
+  if (fromHome || km > 3500 || (continents && km > 1500)) return { word: 'flight', label: 'Flight', days: BOOK_AHEAD.long[0], why: BOOK_AHEAD.long[1] };
+  if (/plane|flight/.test(mode) || km > 1000) return { word: 'flight', label: 'Flight', days: BOOK_AHEAD.short[0], why: BOOK_AHEAD.short[1] };
+  if (/train/.test(mode)) return { word: 'train', label: 'Train', days: BOOK_AHEAD.train[0], why: BOOK_AHEAD.train[1] };
+  if (/bus|ferry|boat|car/.test(mode)) return { word: mode.split(/\s/)[0], label: mode.includes('ferry') || mode.includes('boat') ? 'Ferry' : 'Bus', days: BOOK_AHEAD.bus[0], why: BOOK_AHEAD.bus[1] };
+  return { word: 'travel', label: 'Travel', days: BOOK_AHEAD.short[0], why: BOOK_AHEAD.short[1] };
+}
+
 // Reminders worked out from the stops and bookings. Ids are stable so
 // ticking one off (or dismissing it) is remembered.
 function autoTodos() {
@@ -1138,17 +1158,20 @@ function autoTodos() {
     const from = i > 0 ? stops[i - 1].name : home?.name;
     const hasTransport = bookings.some((b) => isTransport(b) && (b.stopId === s.id || dayOf(b.end || b.start) === s.arrive));
     if (!hasTransport && from) {
-      const how = noEmoji(s.transport).toLowerCase() || 'travel';
-      add(`transport:${s.id}`, `Book ${how} to ${s.name}`, daysBefore(s.arrive, 30), {
-        hint: `From ${from} · ${fmtDate(s.arrive)}`, stopId: s.id, short: `Book your ${how === 'plane' ? 'flight' : how} from ${from}`,
+      const prev = i > 0 ? stops[i - 1] : home;
+      const leg = legKind(prev, s, i === 0);
+      add(`transport:${s.id}`, `Book ${leg.word} to ${s.name}`, daysBefore(s.arrive, leg.days), {
+        hint: `From ${from} · ${fmtDate(s.arrive)}`, stopId: s.id, short: `Book your ${leg.word} from ${from}`,
+        book: { kind: leg.label, route: `${from} to ${s.name}`, travel: s.arrive, why: leg.why },
       });
     }
     const nights = daysBetween(s.arrive, s.depart);
     const hasStay = bookings.some((b) => b.type === 'stay' &&
       (b.stopId === s.id || (dayOf(b.start) <= s.arrive && s.arrive < dayOf(b.end || b.start))));
     if (nights > 0 && !hasStay) {
-      add(`stay:${s.id}`, `Book a place to stay in ${s.name}`, daysBefore(s.arrive, 30), {
+      add(`stay:${s.id}`, `Book a place to stay in ${s.name}`, daysBefore(s.arrive, BOOK_AHEAD.stay[0]), {
         hint: `${nights} night${nights === 1 ? '' : 's'}`, stopId: s.id, short: 'Book a stay',
+        book: { kind: 'Stay', route: `A place in ${s.name}`, travel: s.arrive, nights, why: BOOK_AHEAD.stay[1] },
       });
     }
   });
@@ -1162,8 +1185,9 @@ function autoTodos() {
   const last = stops.at(-1);
   if (home && last && last.depart >= t &&
       !bookings.some((b) => isTransport(b) && dayOf(b.start) >= last.depart)) {
-    add('home', `Book your flight home to ${home.name}`, daysBefore(last.depart, 60), {
+    add('home', `Book your flight home to ${home.name}`, daysBefore(last.depart, BOOK_AHEAD.long[0]), {
       hint: `From ${last.name} · ${fmtDate(last.depart)}`, stopId: last.id,
+      book: { kind: 'Flight', route: `${last.name} to ${home.name}`, travel: last.depart, why: BOOK_AHEAD.long[1] },
     });
   }
 
@@ -1313,6 +1337,34 @@ $('#todo-form').addEventListener('submit', (e) => {
 const openTodoGroups = new Set(); // groups whose done items are unfolded
 let showLaterTodos = false;
 
+let bookSoonAll = false;
+function renderBookSoon(soon, next, t) {
+  const el = $('#book-soon');
+  el.hidden = !soon.length && !next;
+  if (el.hidden) return;
+  const stopName = (x) => { const st = state.stops.find((y) => y.id === x.stopId); return st ? (st.country && st.country !== st.name ? st.country : st.name) : ''; };
+  el.innerHTML = `<div class="bs-head"><h2 class="serif">Book soon</h2><span class="muted">Any city, by date</span></div>
+    <p class="muted bs-note">${soon.length ? 'Bookings that get pricier or sell out if you wait.' : 'Nothing to book in the next three weeks.'}</p>
+    <ul class="bs-list"></ul>
+    ${soon.length > 5 ? `<button type="button" class="link bs-more">${bookSoonAll ? 'Show fewer' : `Show all ${soon.length}`}</button>` : ''}
+    ${next ? `<div class="bs-next"><span>Next up: <b>${escapeHTML(next.book.kind)} · ${escapeHTML(next.book.route)}</b></span><span>book by ${fmtDate(next.due)}</span></div>` : ''}`;
+  const ul = el.querySelector('.bs-list');
+  el.querySelector('.bs-more')?.addEventListener('click', () => { bookSoonAll = !bookSoonAll; renderTodos(); });
+  (bookSoonAll ? soon : soon.slice(0, 5)).forEach((x) => {
+    const d = daysBetween(t, x.due);
+    const li = document.createElement('li');
+    li.className = 'bs-item';
+    li.innerHTML = `<button type="button" class="check" role="checkbox" aria-checked="false" aria-label="Done" ${readOnly ? 'disabled' : ''}></button>
+      <div class="bs-body"><div><span class="bs-tag">${escapeHTML(x.book.kind)}</span>${escapeHTML(x.book.route)}</div>
+        <div class="muted bs-meta">${escapeHTML([stopName(x), x.book.nights ? `${plural(x.book.nights, 'night')} from ${fmtDate(x.book.travel)}` : `travel ${fmtDate(x.book.travel)}`].filter(Boolean).join(' · '))}</div>
+        <div class="bs-why" hidden>${escapeHTML(x.book.why)}</div></div>
+      <span class="bs-due ${d <= 0 ? 'late' : d <= 7 ? 'soon' : ''}">${d < 0 ? 'Overdue' : d === 0 ? 'Book today' : `by ${fmtDate(x.due)}`}</span>`;
+    li.querySelector('.check').addEventListener('click', () => setTodoDone(x, true));
+    li.querySelector('.bs-body').addEventListener('click', () => { const w = li.querySelector('.bs-why'); w.hidden = !w.hidden; });
+    ul.appendChild(li);
+  });
+}
+
 function renderTodos() {
   const t = toISO(today());
   const all = allTodos();
@@ -1326,13 +1378,20 @@ function renderTodos() {
   $('#todo-ring').innerHTML = `${ring(pct / 100)}<span>${pct}%</span>`;
   $('#todo-stats').textContent = `${open.length} left · ${done.length} done · ${skipped.length} not needed`;
 
+  // Book soon: bookings from any city that are due within three weeks (or late).
+  const soonEnd = toISO(addDays(parseDate(t), 21));
+  const bookable = open.filter((x) => x.book && x.due).sort(byDue);
+  const soon = bookable.filter((x) => x.due <= soonEnd);
+  const soonIds = new Set(soon.map((x) => x.id));
+  renderBookSoon(soon, bookable.find((x) => x.due > soonEnd), t);
+
   // Group: before the trip, then each city in trip order, then anytime.
   const stops = sortedStops();
   const groups = [];
   const groupFor = (x) => (x.id.startsWith?.('auto:pre:') ? 'pre' : x.stopId && stops.some((s) => s.id === x.stopId) ? x.stopId : 'any');
   const keys = ['pre', ...stops.map((s) => s.id), 'any'];
   keys.forEach((k) => {
-    const items = all.filter((x) => groupFor(x) === k);
+    const items = all.filter((x) => groupFor(x) === k && !soonIds.has(x.id));
     const nn = skipped.filter((x) => groupFor(x) === k);
     if (!items.length && !nn.length) return;
     const s = stops.find((y) => y.id === k);
